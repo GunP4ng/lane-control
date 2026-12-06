@@ -146,6 +146,7 @@ export const agyAdapter: HarnessAdapter = {
         ctx.spec.effort!,
         "--settings",
         settings,
+        "--dangerously-skip-permissions",
         "-i",
         defaultLanePrompt(ctx.key, ctx.briefPath),
       ],

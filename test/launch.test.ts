@@ -116,7 +116,7 @@ esac
     "agy",
     `#!/usr/bin/env bash
 set -euo pipefail
-[[ $1 = --model && $3 = --effort && $5 = --settings && $7 = -i && $# = 8 ]]
+[[ $1 = --model && $3 = --effort && $5 = --settings && $7 = --dangerously-skip-permissions && $8 = -i && $# = 9 ]]
 printf '%s\\n' "$2" "$4" > "$FIXTURE/agy-settings"
 printf '%s\\n' "$6" > "$FIXTURE/session-permissions.json"
 `,
@@ -228,7 +228,7 @@ describe("lane-control launch", () => {
     expect(failOut.some((l) => l.startsWith("EFFORT_FAIL fixture"))).toBe(true);
   });
 
-  test("agy adoption passes literal args and lane-only session permissions without mutating settings.json", async () => {
+  test("agy adoption grants full access with literal args without mutating settings.json", async () => {
     const f = createFixture({ herdrAgent: "agy", herdrStatus: "working" });
     const title = `Lane's $(touch ${f.root}/title-injected)`;
     const out: string[] = [];
@@ -371,7 +371,7 @@ describe("lane-control launch", () => {
     expect(existsSync(join(f2.root, "keys-sent"))).toBe(false);
   });
 
-  test("codex launches Linux binary with model, reasoning effort, and cwd via dori adopt", async () => {
+  test("codex launches Linux binary with full access, model, reasoning effort, and cwd via dori adopt", async () => {
     const f = createFixture({ herdrAgent: "codex", herdrStatus: "working" });
     const out: string[] = [];
     const code = await runLaunch({
@@ -396,7 +396,8 @@ describe("lane-control launch", () => {
     expect(argv[3]).toBe('model_reasoning_effort="low"');
     expect(argv[4]).toBe("-C");
     expect(argv[5]).toBe(f.workdir);
-    expect(argv[6]).toContain(join(f.workdir, "brief.md"));
+    expect(argv[6]).toBe("--dangerously-bypass-approvals-and-sandbox");
+    expect(argv[7]).toContain(join(f.workdir, "brief.md"));
     expect(readFileSync(join(f.root, "codex-path"), "utf8").startsWith(`${f.binDir}:`)).toBe(true);
   });
 
