@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defaultLanePrompt, extractDoriCliFromBrief, homeDir } from "../config.ts";
 import { herdrPaneGet, herdrPaneRead, herdrPaneSendKeys } from "../exec.ts";
-import { evaluateTrustDialog, parsePromptScreen } from "../screen.ts";
+import { evaluateTrustDialog, parsePromptScreen, stripAnsi } from "../screen.ts";
 import {
   type DeliveryContext,
   type DeliveryResult,
@@ -270,6 +270,12 @@ export const agyAdapter: HarnessAdapter = {
         logPath: null,
         typed,
         reason: "no user message with the marker in the agy transcript (queued or not delivered)",
+        ...(typed === "" &&
+        !paused &&
+        !blocked &&
+        /^\s*Press up to edit queued messages\b/im.test(stripAnsi(ctx.screenText))
+          ? { deliveryKey: "alt+m" }
+          : {}),
       };
     }
     if (blocked) {

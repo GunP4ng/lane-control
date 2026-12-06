@@ -283,6 +283,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
 
   const deadlineMs = Date.now() + Math.max(0, timeoutSec) * 1000;
   let lastReason = "delivery verification timed out";
+  let immediateDeliverySent = false;
   for (let attempt = 0; ; attempt++) {
     const currentPane = (await herdrPaneGet(runner, paneId, env)) ?? pane;
     const screen = await herdrPaneRead(runner, paneId, env);
@@ -298,6 +299,12 @@ export async function runSend(opts: SendOptions): Promise<number> {
       return 0;
     }
     lastReason = verdict.reason ?? lastReason;
+    if (opts.mode === "send" && verdict.deliveryKey && !immediateDeliverySent) {
+      await herdrPaneSendKeys(runner, paneId, verdict.deliveryKey, env);
+      immediateDeliverySent = true;
+      await sleep(pollIntervalMs);
+      continue;
+    }
     if (Date.now() >= deadlineMs && attempt > 0) break;
     if (timeoutSec <= 0) break;
     await sleep(pollIntervalMs);
