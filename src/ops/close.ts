@@ -1,0 +1,74 @@
+import {
+  checkRemoteHealth,
+  defaultRunner,
+  isRemoteDesktop,
+  runRemoteBash,
+  shellQuote,
+  validateLaneHost,
+} from "../exec.ts";
+import type { Runner } from "../types.ts";
+
+export interface CloseOptions {
+  readonly key: string;
+  readonly note?: string;
+  readonly lesson?: string;
+  readonly evidence?: string;
+  readonly host?: string;
+  readonly runner?: Runner;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly out?: (line: string) => void;
+  readonly err?: (line: string) => void;
+}
+
+/**
+ * Closes a lane strictly through the official `dori close` CLI so Done signals
+ * are always verified live and registry/tab/worktree cleanup stays owned by dori.
+ */
+export async function runClose(opts: CloseOptions): Promise<number> {
+  const env: Record<string, string | undefined> = {
+    ...(opts.env ?? process.env),
+    ...(opts.host ? { LANE_HOST: opts.host } : {}),
+  };
+  const runner = opts.runner ?? defaultRunner;
+  const out = opts.out ?? ((line: string) => console.log(line));
+  const err = opts.err ?? ((line: string) => console.error(line));
+
+  if (!opts.key || !opts.key.trim()) {
+    err("usage: lane-close <key> [--note TEXT] [--lesson TEXT] [--evidence PATH]");
+    return 2;
+  }
+
+  try {
+    validateLaneHost(env.LANE_HOST);
+  } catch (e) {
+    err(e instanceof Error ? e.message : String(e));
+    return 2;
+  }
+
+  const argv = ["dori", "close", opts.key];
+  if (opts.note !== undefined) argv.push("--note", opts.note);
+  if (opts.lesson !== undefined) argv.push("--lesson", opts.lesson);
+  if (opts.evidence !== undefined) argv.push("--evidence", opts.evidence);
+
+  if (isRemoteDesktop(env)) {
+    const healthy = await checkRemoteHealth(runner, env);
+    if (!healthy) {
+      out(`CLOSE_REFUSED ${opts.key} (desktop WSL unhealthy)`);
+      return 4;
+    }
+    const script = [
+      "set -euo pipefail",
+      'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1',
+      argv.map(shellQuote).join(" "),
+    ].join("\n") + "\n";
+    const res = await runRemoteBash(runner, script, env);
+    if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
+    if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
+    return res.code;
+  }
+
+  const res = await runner(argv, { env: { ...env, HERDR_GATED: "1" }, timeoutMs: 120_000 });
+  if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
+  if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
+  return res.code;
+}

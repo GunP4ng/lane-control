@@ -1,0 +1,158 @@
+# lane-control
+
+하네스 중립 `herdr` lane 제어 도구입니다. `omo`, `agy`, `codex` CLI를 하나의 인터페이스(`launch` / `send` / `close`)로 제어합니다.
+
+## 왜 만들었나
+
+리드 에이전트 하나가 여러 코딩 에이전트를 `herdr` pane(이하 lane)에 띄워 일을 나눠 맡기는 구조를 쓰고 있습니다. lane마다 쓰는 하네스가 다릅니다. 구현·실행은 `omo`, 감독·선정은 Gemini `agy`, 그리고 `codex` CLI도 붙이고 싶었습니다.
+
+이때 반복해서 터진 문제는 "lane을 띄우고 지시를 보내는 손" 쪽이었습니다.
+
+- 하네스마다 띄우는 명령, effort 설정 방식, 처음 뜨는 신뢰·권한 창이 달라서 한 스크립트에 `if` 분기로 쌓였습니다.
+- 지시를 보냈다고 끝이 아니라, 그 지시가 실제로 에이전트 입력으로 들어갔는지 확인해야 합니다. 이 확인이 `omo` 세션 기록만 읽을 줄 알아서 다른 하네스 lane에는 전달 확인이 안 됐습니다.
+- 같은 제어 코드를 여러 프로젝트(메신저 운영 봇, 자율 분석 루프 등)가 함께 써서, 한쪽 레포에 묶여 있으면 고칠 때마다 서로 걸렸습니다.
+
+lane 등록·완료 판정·닫기 같은 "장부" 일은 이미 공식 `dori` CLI가 합니다. 그래서 이 레포는 `dori`가 하지 않는 부분, 즉 **하네스별로 lane을 띄우고, 준비됐는지 보고, 지시가 실제로 닿았는지 확인하는 일**만 따로 떼어 한 인터페이스로 묶었습니다.
+
+## 원칙
+
+- **하네스 중립 어댑터**: 각 하네스는 "띄우기 명령(`buildLaunch`), 준비 확인(`waitReady`), 지시 전달 확인(`verifyDelivery`)" 세 가지만 구현합니다.
+- **공식 `dori` CLI 위임**: lane 등록(`dori launch` / `dori adopt`)과 완료 신호 검증·종료(`dori close`)는 공식 `dori` CLI를 그대로 호출하며 사설 사본을 두지 않습니다.
+- **정책 분리**: 디스코드·바운티 규칙은 포함하지 않으며, `brief-gate`는 선택 훅(`--brief-gate` 또는 `LANE_BRIEF_GATE_CMD`)으로만 연결합니다.
+- **언어 선택 (Bun TypeScript)**: `dori` 자체가 Bun 런타임을 필수로 쓰므로 추가 런타임 부담이 없고, bash + inline Python + awk/sed 조합 대신 외부 의존성 0개의 Bun 표준 API(`Bun.spawn`, `Bun.stripANSI`, `bun:test`)로 argv 기반 안전 실행과 명확한 3-메서드 어댑터 인터페이스를 단순하게 유지할 수 있습니다.
+
+## 구조
+
+```text
+bin/
+  lane-control          # 통합 진입점 (launch | send | close)
+  lane-launch           # launch 래퍼
+  lane-send             # send 래퍼
+  lane-close            # close 래퍼
+src/
+  ops/launch.ts         # 선택적 brief-gate, 원격 SSH/WSL 전달, dori launch/adopt, 준비 확인
+  ops/send.ts           # 입력창 사전 점검, 마커 전송 + Enter 1회 재시도, 어댑터 전달 확인, --stop
+  ops/close.ts          # 공식 `dori close` 호출
+  adapters/
+    omo.ts              # omo 어댑터
+    agy.ts              # agy 어댑터
+    codex.ts            # codex 어댑터
+```
+
+### 어댑터 표
+
+| 하네스 | 모델 표기 | 1. 띄우기 명령 (`buildLaunch`) | 2. 준비 확인 (`waitReady`) | 3. 지시 전달 확인 (`verifyDelivery`) |
+| --- | --- | --- | --- | --- |
+| `omo` | `<provider>/<model>[:<effort>]` 또는 `omo:<model>[:<effort>]` (`low\|medium\|high\|xhigh`) | 공식 `DORI_GATED=1 dori launch --model <model>` 직접 호출 | effort 접미사가 있으면 `shift+tab`으로 최대 6회 순환해 하단 푸터 확인 (실패 시 exit 5) | `~/.omo/agent/sessions/--<cwd>--/*.jsonl`의 `role:"user"` 마커 + `❯` 입력창 비어 있음 + `Goal paused` 아님 |
+| `agy` | `agy:<model>:<effort>` (`low\|medium\|high\|xhigh\|max`) | `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `agy --model ... --effort ... --settings <세션 전용 권한> -i <프롬프트>` (기존 `settings.json` 미수정) | `herdr pane get` 폴링 (`working\|idle\|done`); 화면에 `Do you trust the contents of this project?`가 뜨면 경로가 `cwd`와 정확히 같고 `Yes`가 선택된 경우에만 Enter 1회 후 재확인, 그 외 `blocked`는 exit 3 | `$ANTIGRAVITY_CLI_CONFIG_DIR/brain/<agent_session>/.system_generated/logs/transcript.jsonl`의 `USER_INPUT` 마커 + 입력창 비어 있음(`Auto mode:` 플레이스홀더 허용) |
+| `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> <프롬프트>` | `herdr pane get` 폴링 (`codex:working\|idle\|done`); 정확한 `cwd` 신뢰 창만 1회 승인, 로그인 필요/Daybreak 불일치/`blocked` 시 exit 3 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
+
+## 설치
+
+필수 도구: `bun` (>= 1.1), `herdr`, 공식 `dori` CLI.
+
+```bash
+git clone https://github.com/GunP4ng/lane-control
+cd lane-control
+bun test
+```
+
+원하는 시점에 `bin/` 경로를 `PATH`에 추가하거나 `~/.local/bin`에 심볼릭 링크를 연결합니다.
+
+```bash
+# 예: PATH에 추가 (기존 ~/.local/bin 파일을 덮어쓰지 않음)
+export PATH="$PWD/bin:$PATH"
+```
+
+### WSL에서 Linux용 `codex` 준비
+
+WSL 기본 `PATH`에 Windows npm 사본(`/mnt/c/.../npm/codex`)이 먼저 잡히면 실행 오류가 납니다. `codex` 어댑터는 `/mnt/<drive>/...` 경로를 의도적으로 거부하고 Linux 사용자 영역(`~/.nvm/versions/node/*/bin`, `~/.local/bin`, `~/.npm-global/bin` 등)의 `codex`만 사용합니다. 필요하면 WSL 안에서 설치합니다.
+
+```bash
+npm install -g @openai/codex
+codex login status   # 로그인 확인 (계정 전환·자동 로그인은 하지 않음)
+```
+
+특정 경로를 강제하려면 `LANE_CODEX_BIN=/path/to/linux/codex`를 지정합니다.
+
+## 사용 예
+
+### 1) lane 띄우기 (`omo` · `agy` · `codex` 각 한 줄)
+
+```bash
+# omo
+lane-control launch my-omo "omo task" brief.md /path/to/work done.json none chatgpt-subscription/gpt-6.1-sol:low
+
+# agy
+lane-control launch my-agy "agy task" brief.md /path/to/work done.json none agy:gemini-4-neon-high:high
+
+# codex
+lane-control launch my-codex "codex task" brief.md /path/to/work done.json none codex:gpt-6-sol:low
+```
+
+선택적 `brief-gate` 훅을 붙이려면 `--brief-gate` 또는 `LANE_BRIEF_GATE_CMD`를 넘깁니다(`LANE_BRIEF_GATE=0` 또는 `--no-brief-gate`로 건너뜀).
+
+```bash
+LANE_BRIEF_GATE_CMD="$HOME/.local/bin/brief-gate" \
+  lane-control launch my-lane "gated" brief.md /path/to/work done.json none codex:gpt-6-sol:low
+```
+
+### 2) 지시 전송 · 검증 · 중단
+
+```bash
+# 지시 전송 및 세션 로그 + 화면 이중 확인 (글이 입력창에 남으면 Enter 1회 재시도)
+lane-control send w5Q:p12 instruction.md
+lane-control send --text "echo hello" w5Q:p12
+
+# 이전 전송 마커 재확인 (재전송 없음)
+lane-control send --verify w5Q:p12 "[lane-send-...]"
+
+# 오프라인 판정 테스트 (herdr/ssh 불필요)
+lane-control send --check --harness codex ~/.codex/sessions "[lane-send-...]" screen.txt
+
+# 실행 중 turn 중단 (Escape 전송 후 working 이탈 확인)
+lane-control send --stop w5Q:p12
+```
+
+### 3) lane 닫기
+
+```bash
+# 공식 `dori close`를 그대로 호출해 Done 신호가 live일 때만 닫음
+lane-control close my-codex --note "smoke verified"
+```
+
+## 새 하네스 추가 방법
+
+1. `src/types.ts`의 `HarnessName` 유니온에 새 하네스 이름을 추가합니다.
+2. `src/adapters/<harness>.ts`를 만들고 `HarnessAdapter`를 구현합니다. 모델 표기 파서 하나와 핵심 세 함수입니다.
+   - `parseModel(raw)`: `<harness>:<model>[:<effort>]` 파싱 (형식 오류 시 `ModelSpecError` throw).
+   - `buildLaunch(ctx)`: 실행할 `argv`(및 필요 시 `prependPath`) 반환.
+   - `waitReady(ctx)`: `herdr pane get`/`read`로 준비 상태와 안전한 신뢰 창 처리 구현.
+   - `verifyDelivery(ctx)`: 해당 하네스 세션 로그에서 마커를 찾고 입력창이 비었는지 판정.
+3. `src/adapters/index.ts`의 `ADAPTERS` 배열 앞쪽(명시적 접두사 영역)에 새 어댑터를 등록합니다.
+4. `test/adapters.test.ts`, `test/launch.test.ts`, `test/send.test.ts`에 모델 파싱·띄우기·전달 확인 테스트를 추가하고 `bun test`로 검증합니다.
+
+## 원격 실행 (선택)
+
+다른 머신의 WSL에서 lane을 띄우려면 `LANE_HOST=desktop`과 함께 다음을 지정합니다. 원격 머신에도 이 레포와 `bun`이 있어야 합니다.
+
+| 변수 | 뜻 |
+| --- | --- |
+| `LANE_SSH_HOST` | 원격 머신 `user@host` (필수, 기본값 없음) |
+| `LANE_WSL_DISTRO` | 원격 WSL 배포판 이름 (기본 `Ubuntu-24.04`) |
+| `LANE_REMOTE_BIN` | 원격 머신 쪽 환경에 두는 `lane-control` 경로 (없으면 원격 PATH의 `lane-control`) |
+
+`~/.local/bin/wsl-health-check`가 있으면 원격 호출 전에 먼저 실행해 실패 시 exit 4로 멈춥니다. 없으면 원격으로 보내지 않고 로컬에서 띄웁니다.
+
+## 하지 않는 것
+
+- **자동 로그인·계정 전환**: 하네스가 로그인을 요구하면 `STARTUP_BLOCKED`(exit 3)로 멈춥니다.
+- **넓은 권한 승인**: 신뢰 창은 화면에 보이는 경로 하나가 `cwd`와 정확히 같고 `Yes`가 선택돼 있을 때만 Enter를 한 번 보냅니다. 다른 권한 질문(명령 실행 승인 등)은 대신 답하지 않고 exit 3으로 멈춥니다.
+- **`herdr` 밖의 터미널**: `w<id>:p<id>` 형식의 `herdr` pane만 다룹니다.
+- **lane 장부**: 등록·완료 판정·닫기는 공식 `dori`에 맡기고 따로 구현하지 않습니다.
+
+## 주의할 점
+
+- `codex`는 Linux용 바이너리만 씁니다. WSL에서 Windows 사본(`/mnt/<drive>/...`)이 먼저 잡히면 위 "WSL에서 Linux용 codex 준비"대로 설치하거나 `LANE_CODEX_BIN`으로 경로를 지정하세요.
+- `codex` 설정(`~/.codex/config.toml`)의 기능 플래그와 고른 모델이 맞지 않으면 첫 턴이 거부될 수 있습니다. 이때는 lane이 `STARTUP_BLOCKED`로 멈추니 모델이나 설정을 맞춘 뒤 다시 띄우세요.
+- 하네스 화면 문구(입력창 기호, 신뢰 질문 문장)가 바뀌면 준비 확인·전달 확인이 실패할 수 있습니다. 그때는 해당 어댑터와 `src/screen.ts`의 판정 문구를 고칩니다.

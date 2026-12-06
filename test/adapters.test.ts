@@ -1,0 +1,291 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agyAdapter } from "../src/adapters/agy.ts";
+import { codexAdapter } from "../src/adapters/codex.ts";
+import { resolveAdapterForModel } from "../src/adapters/index.ts";
+import { omoAdapter } from "../src/adapters/omo.ts";
+import { isWindowsInteropPath, resolveLinuxBinary } from "../src/config.ts";
+import { evaluateTrustDialog } from "../src/screen.ts";
+import { ModelSpecError } from "../src/types.ts";
+
+const tempDirs: string[] = [];
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "lane-control-adapters-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("model specification parsing", () => {
+  test("parses valid omo, agy, and codex specs", () => {
+    expect(resolveAdapterForModel("anthropic/model").parsed).toEqual({
+      harness: "omo",
+      model: "anthropic/model",
+      raw: "anthropic/model",
+    });
+    expect(resolveAdapterForModel("chatgpt-subscription/gpt-6-sol:high").parsed).toEqual({
+      harness: "omo",
+      model: "chatgpt-subscription/gpt-6-sol",
+      effort: "high",
+      raw: "chatgpt-subscription/gpt-6-sol:high",
+    });
+    expect(resolveAdapterForModel("omo:openai/gpt-6:xhigh").parsed).toEqual({
+      harness: "omo",
+      model: "openai/gpt-6",
+      effort: "xhigh",
+      raw: "omo:openai/gpt-6:xhigh",
+    });
+    expect(resolveAdapterForModel("agy:gemini-4-neon-high:high").parsed).toEqual({
+      harness: "agy",
+      model: "gemini-4-neon-high",
+      effort: "high",
+      raw: "agy:gemini-4-neon-high:high",
+    });
+    expect(resolveAdapterForModel("codex:gpt-6-sol").parsed).toEqual({
+      harness: "codex",
+      model: "gpt-6-sol",
+      raw: "codex:gpt-6-sol",
+    });
+    expect(resolveAdapterForModel("codex:gpt-6.2-sol:ultra").parsed).toEqual({
+      harness: "codex",
+      model: "gpt-6.2-sol",
+      effort: "ultra",
+      raw: "codex:gpt-6.2-sol:ultra",
+    });
+  });
+
+  test("rejects malformed specs for every harness", () => {
+    const invalid = [
+      "agy:missing-effort",
+      "agy::high",
+      "agy:model:unknown",
+      "agy:model:extra:high",
+      "codex:",
+      "codex::high",
+      "codex:model:bogus",
+      "codex:model:extra:high",
+      "omo:",
+      "anthropic/model:bogus",
+    ];
+    for (const spec of invalid) {
+      expect(() => resolveAdapterForModel(spec)).toThrow(ModelSpecError);
+    }
+  });
+});
+
+describe("Linux binary resolution for codex", () => {
+  test("detects Windows WSL interop paths", () => {
+    expect(isWindowsInteropPath("/mnt/c/Users/alice/AppData/Roaming/npm/codex")).toBe(true);
+    expect(isWindowsInteropPath("/mnt/d/tools/codex.cmd")).toBe(true);
+    expect(isWindowsInteropPath("/home/user/.nvm/versions/node/v24.14.0/bin/codex")).toBe(false);
+  });
+
+  test("prefers Linux nvm binary over Windows interop PATH entries", () => {
+    const root = makeTempDir();
+    const home = join(root, "home");
+    const nvmOld = join(home, ".nvm", "versions", "node", "v20.11.0", "bin");
+    const nvmNew = join(home, ".nvm", "versions", "node", "v24.14.0", "bin");
+    mkdirSync(nvmOld, { recursive: true });
+    mkdirSync(nvmNew, { recursive: true });
+    const oldBin = join(nvmOld, "codex");
+    const newBin = join(nvmNew, "codex");
+    writeFileSync(oldBin, "#!/bin/sh\necho old\n");
+    writeFileSync(newBin, "#!/bin/sh\necho new\n");
+    chmodSync(oldBin, 0o755);
+    chmodSync(newBin, 0o755);
+
+    const resolved = resolveLinuxBinary("codex", {
+      HOME: home,
+      PATH: "/mnt/c/Users/alice/AppData/Roaming/npm:/nonexistent",
+    });
+    expect(resolved).toEqual({ path: newBin, binDir: nvmNew });
+
+    const refusedOverride = resolveLinuxBinary(
+      "codex",
+      { HOME: home, PATH: "" },
+      "/mnt/c/Users/alice/AppData/Roaming/npm/codex",
+    );
+    expect(refusedOverride).toBeNull();
+  });
+});
+
+describe("trust dialog evaluation", () => {
+  const cwd = "/home/tester/work/demo";
+
+  test("approves only when exact cwd and active affirmative selection match", () => {
+    const agyScreen = [
+      "╭──────────────────────────────────────────╮",
+      "│ Do you trust the contents of this project? │",
+      `│ ${cwd} │`,
+      "│ ❯ 1. Yes, I trust this folder            │",
+      "│   2. No, exit                            │",
+      "╰──────────────────────────────────────────╯",
+    ].join("\n");
+    expect(evaluateTrustDialog(agyScreen, cwd)).toEqual({ kind: "approve" });
+
+    const codexScreen = [
+      "Do you trust the contents of this directory?",
+      cwd,
+      "› 1. Yes, continue",
+      "  2. No, quit",
+    ].join("\n");
+    expect(evaluateTrustDialog(codexScreen, cwd)).toEqual({ kind: "approve" });
+  });
+
+  test("refuses mismatched path, non-affirmative selection, or unrelated question", () => {
+    const wrongPath = [
+      "Do you trust the contents of this project?",
+      "/home/tester/other",
+      "❯ 1. Yes, I trust this folder",
+    ].join("\n");
+    expect(evaluateTrustDialog(wrongPath, cwd).kind).toBe("refuse");
+
+    const noSelected = [
+      "Do you trust the contents of this project?",
+      cwd,
+      "  1. Yes, I trust this folder",
+      "❯ 2. No, exit",
+    ].join("\n");
+    expect(evaluateTrustDialog(noSelected, cwd).kind).toBe("refuse");
+
+    const extraQuestion = [
+      "Do you trust the contents of this project?",
+      cwd,
+      "Allow network access?",
+      "❯ 1. Yes, I trust this folder",
+    ].join("\n");
+    expect(evaluateTrustDialog(extraQuestion, cwd).kind).toBe("refuse");
+
+    expect(evaluateTrustDialog("normal working screen\n❯\n", cwd)).toEqual({ kind: "none" });
+  });
+});
+
+describe("adapter session delivery verification", () => {
+  test("codex matches nested rollout JSONL by cwd and treats placeholder prompt as empty", async () => {
+    const root = makeTempDir();
+    const sessionsDir = join(root, ".codex", "sessions", "2026", "12", "06");
+    mkdirSync(sessionsDir, { recursive: true });
+    const marker = "[lane-send-codex-1]";
+
+    // Unrelated cwd session with same marker must be ignored when live pane cwd differs.
+    writeFileSync(
+      join(sessionsDir, "rollout-other.jsonl"),
+      [
+        JSON.stringify({ type: "session_meta", payload: { cwd: "/tmp/other", id: "s-other" } }),
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "user", content: [{ type: "input_text", text: marker }] },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    const screenIdle = [
+      "• DONE",
+      "› Ask Codex to do anything",
+      "  GPT-6-Sol low · /tmp/target · Context 2% used · Standard",
+    ].join("\n");
+
+    const wrongCwd = await codexAdapter.verifyDelivery({
+      pane: { paneId: "w5Q:p9", cwd: "/tmp/target", agent: "codex", agentStatus: "idle" },
+      marker,
+      screenText: screenIdle,
+      sinceMs: 0,
+      env: { CODEX_HOME: join(root, ".codex") },
+    });
+    expect(wrongCwd.ok).toBe(false);
+
+    // Matching cwd rollout passes.
+    writeFileSync(
+      join(sessionsDir, "rollout-target.jsonl"),
+      [
+        JSON.stringify({ type: "session_meta", payload: { cwd: "/tmp/target", id: "s-target" } }),
+        JSON.stringify({
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: `${marker}\necho hi` }],
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    const matched = await codexAdapter.verifyDelivery({
+      pane: { paneId: "w5Q:p9", cwd: "/tmp/target", agent: "codex", agentStatus: "idle" },
+      marker,
+      screenText: screenIdle,
+      sinceMs: 0,
+      env: { CODEX_HOME: join(root, ".codex") },
+    });
+    expect(matched.ok).toBe(true);
+    expect(matched.logPath).toContain("rollout-target.jsonl");
+
+    // Unsent text remaining in codex prompt box fails.
+    const stuck = await codexAdapter.verifyDelivery({
+      pane: { paneId: "w5Q:p9", cwd: "/tmp/target", agent: "codex", agentStatus: "idle" },
+      marker,
+      screenText: "› still typed unsent\n  GPT-6-Sol low · /tmp/target · Context 2% used",
+      sinceMs: 0,
+      env: { CODEX_HOME: join(root, ".codex") },
+    });
+    expect(stuck.ok).toBe(false);
+    expect(stuck.reason).toContain("input box still holds text");
+  });
+
+  test("agy matches transcript USER_INPUT by agentSessionId and ignores Auto mode placeholder", async () => {
+    const root = makeTempDir();
+    const sid = "11111111-2222-3333-4444-555555555555";
+    const logDir = join(root, "agy-cfg", "brain", sid, ".system_generated", "logs");
+    mkdirSync(logDir, { recursive: true });
+    const marker = "[lane-send-agy-1]";
+    writeFileSync(
+      join(logDir, "transcript.jsonl"),
+      JSON.stringify({ type: "USER_INPUT", content: `${marker}\nhello` }) + "\n",
+    );
+
+    const screen = [
+      "────────────────────────────────────────",
+      "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+      "────────────────────────────────────────",
+      "esc to cancel  auto · Gemini 4 Neon · high",
+    ].join("\n");
+
+    const ok = await agyAdapter.verifyDelivery({
+      pane: { paneId: "w5Q:p52", agent: "agy", agentStatus: "working", agentSessionId: sid },
+      marker,
+      screenText: screen,
+      sinceMs: 0,
+      env: { ANTIGRAVITY_CLI_CONFIG_DIR: join(root, "agy-cfg") },
+    });
+    expect(ok.ok).toBe(true);
+    expect(ok.logPath).toContain("transcript.jsonl");
+  });
+
+  test("omo verifyDelivery matches ~/.omo/agent/sessions/--cwd--", async () => {
+    const root = makeTempDir();
+    const cwd = "/tmp/omo-demo";
+    const sessDir = join(root, ".omo", "agent", "sessions", "--tmp-omo-demo--");
+    mkdirSync(sessDir, { recursive: true });
+    const marker = "[lane-send-omo-1]";
+    writeFileSync(
+      join(sessDir, "session.jsonl"),
+      JSON.stringify({ type: "message", message: { role: "user", content: `${marker}\nrun` } }) + "\n",
+    );
+
+    const ok = await omoAdapter.verifyDelivery({
+      pane: { paneId: "w5Q:p1", cwd, agent: "pi", agentStatus: "working" },
+      marker,
+      screenText: "❯\n───\nworking\n",
+      sinceMs: 0,
+      env: { HOME: root },
+    });
+    expect(ok.ok).toBe(true);
+  });
+});

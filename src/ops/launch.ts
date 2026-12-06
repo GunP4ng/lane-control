@@ -1,0 +1,350 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveAdapterForModel } from "../adapters/index.ts";
+import { homeDir, readDoriConfig } from "../config.ts";
+import {
+  buildShellCommand,
+  checkRemoteHealth,
+  defaultRunner,
+  herdrPaneRun,
+  herdrTabCreate,
+  isRemoteDesktop,
+  normalizePaneId,
+  runRemoteBash,
+  shellQuote,
+  validateLaneHost,
+} from "../exec.ts";
+import { ModelSpecError, type Runner } from "../types.ts";
+
+export interface LaunchOptions {
+  readonly key: string;
+  readonly title: string;
+  readonly brief: string;
+  readonly workdir: string;
+  readonly doneFile: string;
+  readonly thread: string;
+  readonly model: string;
+  readonly cwd?: string;
+  readonly briefGateCmd?: string;
+  readonly noBriefGate?: boolean;
+  readonly autoApproveTrust?: boolean;
+  readonly host?: string;
+  readonly pollIntervalMs?: number;
+  readonly runner?: Runner;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly out?: (line: string) => void;
+  readonly err?: (line: string) => void;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+function resolveBriefGateCommand(
+  opts: LaunchOptions,
+  env: Readonly<Record<string, string | undefined>>,
+): string | null {
+  if (opts.noBriefGate || env.LANE_BRIEF_GATE === "0") return null;
+  if (opts.briefGateCmd) return opts.briefGateCmd;
+  if (env.LANE_BRIEF_GATE_CMD && env.LANE_BRIEF_GATE_CMD.trim()) {
+    return env.LANE_BRIEF_GATE_CMD.trim();
+  }
+  if (env.LANE_BRIEF_GATE === "1") {
+    const localHook = join(homeDir(env), ".local", "bin", "brief-gate");
+    return existsSync(localHook) ? localHook : "brief-gate";
+  }
+  return null;
+}
+
+function parsePaneFromDoriSync(syncOutput: string, key: string): string {
+  for (const line of syncOutput.split(/\r?\n/)) {
+    const parts = line.split(" | ");
+    if (parts[0]?.trim() === key && parts[2]?.trim()) {
+      return parts[2].trim();
+    }
+  }
+  return "";
+}
+
+function parsePaneFromLaunchOut(out: string): string {
+  const match = /^LAUNCHED \S+ pane=(\S+)/m.exec(out);
+  return match?.[1] ?? "";
+}
+
+function cliEntrypointPath(): string {
+  return resolve(fileURLToPath(new URL("../cli.ts", import.meta.url)));
+}
+
+export async function runLaunch(opts: LaunchOptions): Promise<number> {
+  const env: Record<string, string | undefined> = {
+    ...(opts.env ?? process.env),
+    ...(opts.host ? { LANE_HOST: opts.host } : {}),
+  };
+  const runner = opts.runner ?? defaultRunner;
+  const out = opts.out ?? ((line: string) => console.log(line));
+  const err = opts.err ?? ((line: string) => console.error(line));
+
+  try {
+    validateLaneHost(env.LANE_HOST);
+  } catch (e) {
+    err(e instanceof Error ? e.message : String(e));
+    return 2;
+  }
+
+  let adapter;
+  let parsed;
+  try {
+    ({ adapter, parsed } = resolveAdapterForModel(opts.model));
+  } catch (e) {
+    if (e instanceof ModelSpecError) {
+      err(e.message);
+      return e.exitCode;
+    }
+    throw e;
+  }
+
+  const gateCmd = resolveBriefGateCommand(opts, env);
+  if (gateCmd) {
+    const gate = await runner([gateCmd, opts.brief, opts.model], { env, timeoutMs: 60_000 });
+    if (gate.stdout.trimEnd()) out(gate.stdout.trimEnd());
+    if (gate.stderr.trimEnd()) err(gate.stderr.trimEnd());
+    if (gate.code !== 0) {
+      out(`LAUNCH_REFUSED ${opts.key} (brief-gate failed)`);
+      return 3;
+    }
+  }
+
+  if (!existsSync(opts.brief)) {
+    err(`LAUNCH_REFUSED ${opts.key} (brief file not found: ${opts.brief})`);
+    return 2;
+  }
+
+  const cwd = opts.cwd || opts.workdir;
+  const donePath = isAbsolute(opts.doneFile) ? opts.doneFile : join(opts.workdir, opts.doneFile);
+  const doneSignal = `file ${donePath} json:.done=true`;
+
+  if (isRemoteDesktop(env)) {
+    const healthy = await checkRemoteHealth(runner, env);
+    if (!healthy) {
+      out(`LAUNCH_REFUSED ${opts.key} (desktop WSL unhealthy)`);
+      return 4;
+    }
+    const briefBytes = readFileSync(opts.brief);
+    const appendText = env.LANE_BRIEF_APPEND ?? "";
+    const fullBytes = appendText
+      ? Buffer.concat([briefBytes, Buffer.from(appendText, "utf8")])
+      : briefBytes;
+    const delim = `LANE_BRIEF_${randomBytes(16).toString("hex")}`;
+    const remoteBrief = join(opts.workdir, "brief.md");
+    const localCli = cliEntrypointPath();
+    const remoteArgs = [
+      "launch",
+      "--no-brief-gate",
+      ...(opts.autoApproveTrust === false ? ["--no-auto-trust"] : []),
+      opts.key,
+      opts.title,
+      remoteBrief,
+      opts.workdir,
+      donePath,
+      opts.thread,
+      opts.model,
+      cwd,
+    ];
+    const remoteCmd = remoteArgs.map(shellQuote).join(" ");
+    const script = [
+      "set -euo pipefail",
+      "umask 077",
+      'NODE_BIN=$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1 || true)',
+      'export PATH="${NODE_BIN:+$NODE_BIN:}$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1 LANE_HOST=local',
+      `mkdir -p -- ${shellQuote(opts.workdir)}`,
+      `base64 -d > ${shellQuote(remoteBrief)} <<'${delim}'`,
+      fullBytes.toString("base64"),
+      delim,
+      `if [ -n "\${LANE_REMOTE_BIN:-}" ]; then "$LANE_REMOTE_BIN" ${remoteCmd}; ` +
+        `elif command -v lane-control >/dev/null 2>&1; then lane-control ${remoteCmd}; ` +
+        `else bun ${shellQuote(localCli)} ${remoteCmd}; fi`,
+    ].join("\n") + "\n";
+
+    const res = await runRemoteBash(runner, script, env);
+    if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
+    if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
+    return res.code;
+  }
+
+  // Local execution on the target host.
+  mkdirSync(opts.workdir, { recursive: true, mode: 0o700 });
+  const targetBrief = join(opts.workdir, "brief.md");
+  const sourceBriefBytes = readFileSync(opts.brief);
+  const appendText = env.LANE_BRIEF_APPEND ?? "";
+  const stagedBytes = appendText
+    ? Buffer.concat([sourceBriefBytes, Buffer.from(appendText, "utf8")])
+    : sourceBriefBytes;
+  if (resolve(opts.brief) !== resolve(targetBrief) || appendText.length > 0) {
+    writeFileSync(targetBrief, stagedBytes, { mode: 0o600 });
+  }
+
+  const gatedEnv = { ...env, DORI_GATED: "1", HERDR_GATED: "1" };
+  const autoApproveTrust =
+    opts.autoApproveTrust !== undefined
+      ? opts.autoApproveTrust
+      : env.LANE_AUTO_TRUST !== "0";
+
+  if (adapter.launchMode === "dori-launch") {
+    const plan = await adapter.buildLaunch({
+      key: opts.key,
+      title: opts.title,
+      briefPath: targetBrief,
+      doneSignal,
+      thread: opts.thread,
+      cwd,
+      spec: parsed,
+      env: gatedEnv,
+    });
+    const doriRes = await runner(
+      [
+        "dori",
+        "launch",
+        opts.key,
+        "--title",
+        opts.title,
+        "--brief",
+        targetBrief,
+        "--done",
+        doneSignal,
+        "--thread",
+        opts.thread,
+        "--model",
+        plan.doriModel ?? parsed.model,
+        "--cwd",
+        cwd,
+      ],
+      { env: gatedEnv, timeoutMs: 240_000 },
+    );
+    if (doriRes.stdout.trimEnd()) out(doriRes.stdout.trimEnd());
+    if (doriRes.stderr.trimEnd()) err(doriRes.stderr.trimEnd());
+    if (doriRes.code !== 0) {
+      out(`DORI_LAUNCH_EXIT=${doriRes.code}`);
+      return doriRes.code;
+    }
+
+    let pane = parsePaneFromLaunchOut(doriRes.stdout);
+    if (!pane) {
+      const sync = await runner(["dori", "sync"], { env: gatedEnv, timeoutMs: 30_000 });
+      pane = parsePaneFromDoriSync(sync.stdout, opts.key);
+    }
+    out(`PANE=${pane}`);
+
+    const ready = await adapter.waitReady({
+      key: opts.key,
+      paneId: normalizePaneId(pane),
+      cwd,
+      spec: parsed,
+      waitSeconds: 0,
+      autoApproveTrust,
+      pollIntervalMs: opts.pollIntervalMs,
+      runner,
+      env: gatedEnv,
+      sleep: opts.sleep,
+    });
+    if (ready.message) out(ready.message);
+    return ready.exitCode;
+  }
+
+  // herdr-adopt mode (agy, codex, and future third-party harnesses):
+  // 1. Reuse official `dori launch --dry-run` for validation, lessons, and footer generation.
+  const dryRun = await runner(
+    [
+      "dori",
+      "launch",
+      opts.key,
+      "--title",
+      opts.title,
+      "--brief",
+      targetBrief,
+      "--done",
+      doneSignal,
+      "--thread",
+      opts.thread,
+      "--cwd",
+      cwd,
+      "--dry-run",
+    ],
+    { env: gatedEnv, timeoutMs: 60_000 },
+  );
+  if (dryRun.stderr.trimEnd()) err(dryRun.stderr.trimEnd());
+  if (dryRun.code !== 0) {
+    if (dryRun.stdout.trimEnd()) out(dryRun.stdout.trimEnd());
+    return dryRun.code;
+  }
+  writeFileSync(targetBrief, dryRun.stdout, { mode: 0o600 });
+
+  // 2. Ask the harness adapter for its launch command BEFORE opening any pane.
+  let plan;
+  try {
+    plan = await adapter.buildLaunch({
+      key: opts.key,
+      title: opts.title,
+      briefPath: targetBrief,
+      doneSignal,
+      thread: opts.thread,
+      cwd,
+      spec: parsed,
+      env: gatedEnv,
+    });
+  } catch (e) {
+    err(`LAUNCH_REFUSED ${opts.key}: ${e instanceof Error ? e.message : String(e)}`);
+    return 2;
+  }
+  if (!plan.argv || plan.argv.length === 0) {
+    err(`LAUNCH_REFUSED ${opts.key}: adapter ${adapter.name} returned empty launch argv`);
+    return 2;
+  }
+
+  // 3. Read dori workspace config, open herdr tab, and adopt via official `dori adopt`.
+  const doriCfg = readDoriConfig(gatedEnv);
+  const { paneId } = await herdrTabCreate(runner, doriCfg.laneWorkspace, cwd, opts.title, gatedEnv);
+  out(`PANE=${paneId}`);
+
+  const adopt = await runner(
+    [
+      "dori",
+      "adopt",
+      opts.key,
+      "--pane",
+      `herdr:${paneId}`,
+      "--title",
+      opts.title,
+      "--brief",
+      targetBrief,
+      "--done",
+      doneSignal,
+      "--thread",
+      opts.thread,
+    ],
+    { env: gatedEnv, timeoutMs: 30_000 },
+  );
+  if (adopt.stdout.trimEnd()) out(adopt.stdout.trimEnd());
+  if (adopt.stderr.trimEnd()) err(adopt.stderr.trimEnd());
+  if (adopt.code !== 0) return adopt.code;
+
+  // 4. Start the harness inside the pane and run the adapter's readiness check.
+  const shellCmd = buildShellCommand(plan.argv, plan.prependPath);
+  await herdrPaneRun(runner, paneId, shellCmd, gatedEnv);
+  if (plan.startupHint) {
+    out(plan.startupHint.replace("{pane}", paneId));
+  }
+
+  const ready = await adapter.waitReady({
+    key: opts.key,
+    paneId,
+    cwd,
+    spec: parsed,
+    waitSeconds: doriCfg.startupWaitSeconds,
+    autoApproveTrust,
+    pollIntervalMs: opts.pollIntervalMs,
+    runner,
+    env: gatedEnv,
+    sleep: opts.sleep,
+  });
+  if (ready.message) out(ready.message);
+  return ready.exitCode;
+}

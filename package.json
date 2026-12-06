@@ -1,0 +1,20 @@
+{
+  "name": "lane-control",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Harness-neutral herdr lane launcher, delivery verifier, and closer (omo, agy, codex).",
+  "type": "module",
+  "bin": {
+    "lane-control": "./bin/lane-control",
+    "lane-launch": "./bin/lane-launch",
+    "lane-send": "./bin/lane-send",
+    "lane-close": "./bin/lane-close"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  }
+}
