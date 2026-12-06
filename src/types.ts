@@ -91,6 +91,8 @@ export interface DeliveryResult {
   readonly logPath: string | null;
   readonly typed: string | null;
   readonly reason: string | null;
+  /** Harness key that submits a queued message during an active turn. */
+  readonly deliveryKey?: string;
 }
 
 export interface HarnessAdapter {

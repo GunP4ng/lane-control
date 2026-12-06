@@ -214,6 +214,7 @@ export const codexAdapter: HarnessAdapter = {
       ...(ctx.spec.effort ? ["-c", `model_reasoning_effort="${ctx.spec.effort}"`] : []),
       "-C",
       ctx.cwd,
+      "--dangerously-bypass-approvals-and-sandbox",
       defaultLanePrompt(ctx.key, ctx.briefPath),
     ];
 

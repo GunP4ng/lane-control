@@ -32,8 +32,8 @@ src/
 | 하네스 | 모델 표기 | 1. 띄우기 명령 (`buildLaunch`) | 2. 준비 확인 (`waitReady`) | 3. 지시 전달 확인 (`verifyDelivery`) |
 | --- | --- | --- | --- | --- |
 | `omo` | `<provider>/<model>[:<effort>]` 또는 `omo:<model>[:<effort>]` (`low\|medium\|high\|xhigh`) | 공식 `DORI_GATED=1 dori launch --model <model>` 직접 호출 | effort 접미사가 있으면 `shift+tab`으로 최대 6회 순환해 하단 푸터 확인 (실패 시 exit 5) | `~/.omo/agent/sessions/--<cwd>--/*.jsonl`의 `role:"user"` 마커 + `❯` 입력창 비어 있음 + `Goal paused` 아님 |
-| `agy` | `agy:<model>:<effort>` (`low\|medium\|high\|xhigh\|max`) | `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `agy --model ... --effort ... --settings <세션 전용 권한> -i <프롬프트>` (기존 `settings.json` 미수정) | `herdr pane get` 폴링 (`working\|idle\|done`); 화면에 `Do you trust the contents of this project?`가 뜨면 경로가 `cwd`와 정확히 같고 `Yes`가 선택된 경우에만 Enter 1회 후 재확인, 그 외 `blocked`는 exit 3 | `$ANTIGRAVITY_CLI_CONFIG_DIR/brain/<agent_session>/.system_generated/logs/transcript.jsonl`의 `USER_INPUT` 마커 + 입력창 비어 있음(`Auto mode:` 플레이스홀더 허용) |
-| `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> <프롬프트>` | `herdr pane get` 폴링 (`codex:working\|idle\|done`); 정확한 `cwd` 신뢰 창만 1회 승인, 로그인 필요/Daybreak 불일치/`blocked` 시 exit 3 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
+| `agy` | `agy:<model>:<effort>` (`low\|medium\|high\|xhigh\|max`) | `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `agy --model ... --effort ... --settings <세션 전용 권한> --dangerously-skip-permissions -i <프롬프트>` (항상 전체 권한, 기존 `settings.json` 미수정) | `herdr pane get` 폴링 (`working\|idle\|done`); 화면에 `Do you trust the contents of this project?`가 뜨면 경로가 `cwd`와 정확히 같고 `Yes`가 선택된 경우에만 Enter 1회 후 재확인, 그 외 `blocked`는 exit 3 | `$ANTIGRAVITY_CLI_CONFIG_DIR/brain/<agent_session>/.system_generated/logs/transcript.jsonl`의 `USER_INPUT` 마커 + 입력창 비어 있음(`Auto mode:` 플레이스홀더 허용) |
+| `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> --dangerously-bypass-approvals-and-sandbox <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`codex:working\|idle\|done`); 정확한 `cwd` 신뢰 창만 1회 승인, 로그인 필요/Daybreak 불일치/`blocked` 시 exit 3 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
 
 ## 설치
 
@@ -71,12 +71,14 @@ codex login status   # 로그인 확인 (계정 전환·자동 로그인은 하�
 # omo
 lane-control launch my-omo "omo task" brief.md /path/to/work done.json none chatgpt-subscription/gpt-6.1-sol:low
 
-# agy
+# agy (어댑터가 --dangerously-skip-permissions를 항상 추가)
 lane-control launch my-agy "agy task" brief.md /path/to/work done.json none agy:gemini-4-neon-high:high
 
-# codex
+# codex (어댑터가 --dangerously-bypass-approvals-and-sandbox를 항상 추가)
 lane-control launch my-codex "codex task" brief.md /path/to/work done.json none codex:gpt-6-sol:low
 ```
+
+`agy`와 `codex`는 위 명령으로 전체 권한을 사용합니다. `agy`의 폴더 신뢰 창은 이 옵션을 사용해도 표시될 수 있으며, 기존과 같이 정확한 `cwd`와 선택된 `Yes`를 확인한 뒤 한 번 승인합니다.
 
 선택적 `brief-gate` 훅을 붙이려면 `--brief-gate` 또는 `LANE_BRIEF_GATE_CMD`를 넘깁니다(`LANE_BRIEF_GATE=0` 또는 `--no-brief-gate`로 건너뜀).
 
@@ -101,6 +103,8 @@ lane-control send --check --harness codex ~/.codex/sessions "[lane-send-...]" sc
 # 실행 중 turn 중단 (Escape 전송 후 working 이탈 확인)
 lane-control send --stop w5Q:p12
 ```
+
+작업 중인 `agy` 화면에 `Press up to edit queued messages`가 보이고 전송 마커가 transcript에 없으면 `send`가 `alt+m`을 한 번 보낸 뒤 다시 전달을 확인합니다. `--verify`와 `--check`는 키를 보내지 않습니다.
 
 ### 3) lane 닫기
 
@@ -135,7 +139,7 @@ lane-control close my-codex --note "smoke verified"
 ## 하지 않는 것
 
 - **자동 로그인·계정 전환**: 하네스가 로그인을 요구하면 `STARTUP_BLOCKED`(exit 3)로 멈춥니다.
-- **넓은 권한 승인**: 신뢰 창은 화면에 보이는 경로 하나가 `cwd`와 정확히 같고 `Yes`가 선택돼 있을 때만 Enter를 한 번 보냅니다. 다른 권한 질문(명령 실행 승인 등)은 대신 답하지 않고 exit 3으로 멈춥니다.
+- **임의의 신뢰 창 승인**: 신뢰 창은 화면에 보이는 경로 하나가 `cwd`와 정확히 같고 `Yes`가 선택돼 있을 때만 Enter를 한 번 보냅니다. `agy`·`codex`는 시작할 때 위의 전체 권한 옵션을 항상 사용하며, 별도로 나타나는 다른 질문에는 대신 답하지 않고 exit 3으로 멈춥니다.
 - **`herdr` 밖의 터미널**: `w<id>:p<id>` 형식의 `herdr` pane만 다룹니다.
 - **lane 장부**: 등록·완료 판정·닫기는 공식 `dori`에 맡기고 따로 구현하지 않습니다.
 
