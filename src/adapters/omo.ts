@@ -148,6 +148,10 @@ export const omoAdapter: HarnessAdapter = {
       prefixes: ["❯"],
       borderPrefix: "─",
     });
+    const queued = typed === "" && (
+      /\b[1-9]\d*\s+queued messages?\b/i.test(stripAnsi(ctx.screenText)) ||
+      (ctx.screenText.includes(ctx.marker) && /\bqueued messages?\b/i.test(stripAnsi(ctx.screenText)))
+    );
 
     let sessionDir = ctx.sessionPath;
     if (!sessionDir) {
@@ -157,6 +161,7 @@ export const omoAdapter: HarnessAdapter = {
           logPath: null,
           typed,
           reason: "pane cwd unknown; cannot locate omo session log",
+          queued,
         };
       }
       sessionDir = omoSessionDirForCwd(ctx.pane.cwd, ctx.env);
@@ -166,6 +171,7 @@ export const omoAdapter: HarnessAdapter = {
           logPath: null,
           typed,
           reason: `no omo session log for the pane's cwd ${ctx.pane.cwd}`,
+          queued,
         };
       }
     }
@@ -189,7 +195,8 @@ export const omoAdapter: HarnessAdapter = {
         ok: false,
         logPath: null,
         typed,
-        reason: "no user message with the marker in the session log (queued behind a running turn, or not delivered)",
+        reason: queued ? "accepted in the omo queue; do not resend" : "no user message with the marker in the session log",
+        queued,
       };
     }
     if (paused) {

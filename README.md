@@ -110,8 +110,11 @@ lane-control send --text "echo hello" w5Q:p12
 # GAP/CONFLICT/OWNER 세 줄을 기록하고 제거한 뒤 등록 브리프에 추가 단계 작성
 lane-control send --amend w5Q:p12 policy-instruction.md
 
-# 화면에 Question pending이 있을 때만 본문을 직접 전달 (브리프 변경 없음)
+# 세션의 미완료 ask 이벤트를 우선 확인해 질문에 답변 (브리프 변경 없음)
 lane-control send --answer w5Q:p12 policy-answer.md
+
+# 대기열 접수 후 실제 세션 기록까지 최대 60초 기다림 (재전송 없음)
+lane-control send --wait-delivery 60 w5Q:p12 instruction.md
 
 # 이전 전송 마커 재확인 (재전송 없음)
 lane-control send --verify w5Q:p12 "[lane-send-...]"
@@ -124,6 +127,22 @@ lane-control send --stop w5Q:p12
 ```
 
 작업 중인 `agy` 화면에 `Press up to edit queued messages`가 보이고 전송 마커가 transcript에 없으면 `send`가 `alt+m`을 한 번 보낸 뒤 다시 전달을 확인합니다. `--verify`와 `--check`는 키를 보내지 않습니다.
+
+`omo`에서 입력창이 비었고 대기열에 접수된 지시의 마커와 `queued messages` 표시가 보이면
+`LANE_SEND_QUEUED`와 exit 3을 반환합니다. 세션 기록에 반영되면 `LANE_SEND_OK`와 exit 0입니다.
+`QUEUED`는 이미 접수된 지시입니다. 래퍼와 호출자는 exit 3을 재전송 대상으로 취급하면 안 됩니다.
+출력의 `MARKER`를 보관하고 `send --verify <pane> <marker>`로 같은 건을 조회하세요.
+`--wait-delivery N`은 큐를 처음 확인한 뒤 최대 N초 동안 기록 도착을 기다리며,
+기간이 지나도 미확인이면 `QUEUED`/3을 유지합니다. 일반 전달 실패는 `FAIL`/1입니다.
+
+`--answer`는 omo 세션의 미완료 `request_user_input`/`ask_user_question`과 완료 이벤트를
+읽습니다. 세션 기록을 찾을 수 없을 때는 상태줄의 `waiting_human · question`,
+현재 `Ask user · 29m` 창, 구형 `Question pending`을 보조 신호로 사용합니다.
+이미 완료된 질문의 오래된 상태줄은 새 질문으로 취급하지 않습니다.
+본문 첫 줄이 번호면 단일 질문의 해당 선택지를 선택하고, 나머지 줄은 같은 응답의 코멘트로
+전달합니다. 번호가 없으면 전체 본문을 코멘트로 제출합니다. 질문 모달에는 일반 지시용
+마커를 붙이지 않으며, 해당 질문의 완료 기록으로 성공을 확인합니다.
+여러 질문에 대한 번호 답변과 범위를 벗어난 번호는 입력 전에 거절합니다.
 
 정책 파일의 첫 세 줄은 `GAP: <목표와의 차이>`, `CONFLICT: <none 또는 대체 내용>`,
 `OWNER: Sol|Luna|lead`입니다. 헤더는 `~/.local/state/lane-send.log`에 남깁니다.

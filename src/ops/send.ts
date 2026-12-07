@@ -1,10 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { detectAdapterForPane, getAdapter } from "../adapters/index.ts";
 import {
-  checkRemoteHealth,
   defaultRunner,
   herdrPaneGet,
   herdrPaneRead,
@@ -13,119 +10,16 @@ import {
   isHerdrPaneId,
   isRemoteDesktop,
   normalizePaneId,
-  runRemoteBash,
-  shellQuote,
 } from "../exec.ts";
-import type { HarnessName, Runner } from "../types.ts";
-
-export interface SendCheckOptions {
-  readonly mode: "check";
-  readonly harness: HarnessName;
-  readonly sessionPath: string;
-  readonly marker: string;
-  readonly screenFile: string;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly out?: (line: string) => void;
-}
-
-export interface SendStopOptions {
-  readonly mode: "stop";
-  readonly pane: string;
-  readonly pollIntervalMs?: number;
-  readonly maxAttempts?: number;
-  readonly runner?: Runner;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly out?: (line: string) => void;
-  readonly err?: (line: string) => void;
-  readonly sleep?: (ms: number) => Promise<void>;
-}
-
-export interface SendLiveOptions {
-  readonly mode: "send" | "verify";
-  readonly pane: string;
-  readonly harness?: HarnessName;
-  readonly marker?: string;
-  readonly instructionFile?: string;
-  readonly text?: string;
-  readonly timeoutSec?: number;
-  readonly pollIntervalMs?: number;
-  readonly enterRetryDelayMs?: number;
-  readonly sendGateCmd?: string;
-  readonly runner?: Runner;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly out?: (line: string) => void;
-  readonly err?: (line: string) => void;
-  readonly sleep?: (ms: number) => Promise<void>;
-}
-
-export type SendOptions = SendCheckOptions | SendStopOptions | SendLiveOptions;
+import { runAnswer } from "./answer.ts";
+import { runRemoteSend } from "./send-remote.ts";
+import type { SendOptions } from "./send-options.ts";
+export type { SendCheckOptions, SendStopOptions, SendLiveOptions, SendOptions } from "./send-options.ts";
 
 function makeMarker(): string {
   const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
   const rand = randomBytes(3).toString("hex");
   return `[lane-send-${ts}-${process.pid}-${rand}]`;
-}
-
-function cliEntrypointPath(): string {
-  return resolve(fileURLToPath(new URL("../cli.ts", import.meta.url)));
-}
-
-async function runRemoteSend(
-  opts: SendStopOptions | SendLiveOptions,
-  env: Readonly<Record<string, string | undefined>>,
-  runner: Runner,
-  out: (line: string) => void,
-  err: (line: string) => void,
-): Promise<number> {
-  const healthy = await checkRemoteHealth(runner, env);
-  if (!healthy) {
-    out("LANE_SEND_FAIL desktop WSL unhealthy");
-    return 4;
-  }
-
-  const localCli = cliEntrypointPath();
-  const lines = [
-    "set -euo pipefail",
-    "umask 077",
-    'NODE_BIN=$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1 || true)',
-    'export PATH="${NODE_BIN:+$NODE_BIN:}$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1 LANE_HOST=local',
-  ];
-
-  const remoteArgs = ["send"];
-  if (opts.mode === "stop") {
-    remoteArgs.push("--stop", opts.pane);
-  } else if (opts.mode === "verify") {
-    remoteArgs.push("--verify");
-    if (opts.harness) remoteArgs.push("--harness", opts.harness);
-    if (opts.timeoutSec !== undefined) remoteArgs.push("--timeout", String(opts.timeoutSec));
-    remoteArgs.push(opts.pane, opts.marker!);
-  } else {
-    const bodyText =
-      opts.text !== undefined ? opts.text : readFileSync(opts.instructionFile!, "utf8");
-    const delim = `LANE_SEND_B64_${randomBytes(16).toString("hex")}`;
-    lines.push('TMP_MSG=$(mktemp /tmp/lane-send.XXXXXX)');
-    lines.push('trap \'rm -f -- "$TMP_MSG"\' EXIT');
-    lines.push(`base64 -d <<'${delim}' > "$TMP_MSG"`);
-    lines.push(Buffer.from(bodyText, "utf8").toString("base64"));
-    lines.push(delim);
-    if (opts.harness) remoteArgs.push("--harness", opts.harness);
-    if (opts.timeoutSec !== undefined) remoteArgs.push("--timeout", String(opts.timeoutSec));
-    if (opts.marker) remoteArgs.push("--marker", opts.marker);
-    remoteArgs.push(opts.pane);
-  }
-
-  const quotedArgs = remoteArgs.map(shellQuote).join(" ");
-  const trailingArg = opts.mode === "send" ? ' "$TMP_MSG"' : "";
-  lines.push(
-    `if [ -n "\${LANE_REMOTE_BIN:-}" ]; then "$LANE_REMOTE_BIN" ${quotedArgs}${trailingArg}; ` +
-      `elif command -v lane-control >/dev/null 2>&1; then lane-control ${quotedArgs}${trailingArg}; ` +
-      `else bun ${shellQuote(localCli)} ${quotedArgs}${trailingArg}; fi`,
-  );
-
-  const res = await runRemoteBash(runner, lines.join("\n") + "\n", env);
-  if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
-  if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
-  return res.code;
 }
 
 export async function runSend(opts: SendOptions): Promise<number> {
@@ -149,6 +43,10 @@ export async function runSend(opts: SendOptions): Promise<number> {
     if (verdict.ok) {
       out("LANE_SEND_OK");
       return 0;
+    }
+    if (verdict.queued) {
+      out("LANE_SEND_QUEUED accepted; do not resend");
+      return 3;
     }
     out(`LANE_SEND_FAIL ${verdict.reason ?? "delivery check failed"}`);
     return 1;
@@ -229,6 +127,19 @@ export async function runSend(opts: SendOptions): Promise<number> {
   }
 
   const adapter = detectAdapterForPane(pane, opts.harness);
+  if (opts.mode === "send" && opts.answer) {
+    if (adapter.name !== "omo") {
+      out("LANE_SEND_FAIL --answer currently requires an omo pane; nothing sent");
+      return 1;
+    }
+    return runAnswer({
+      pane,
+      body: opts.text ?? readFileSync(opts.instructionFile!, "utf8"),
+      runner, env, out, sleep,
+      timeoutSec: opts.timeoutSec ?? 60,
+      pollIntervalMs: opts.pollIntervalMs ?? 800,
+    });
+  }
   const marker = opts.marker ?? makeMarker();
   out(`MARKER ${marker}`);
 
@@ -236,6 +147,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
   const pollIntervalMs = opts.pollIntervalMs ?? 2000;
   const enterRetryDelayMs = opts.enterRetryDelayMs ?? Math.min(pollIntervalMs, 800);
   let sinceMs = 0;
+  let queuedDeadline: number | undefined;
 
   if (opts.mode === "send") {
     // Check that the input box is currently empty before typing anything.
@@ -276,7 +188,13 @@ export async function runSend(opts: SendOptions): Promise<number> {
       out("LANE_SEND_OK");
       return 0;
     }
-    if (!firstCheck.logPath && firstCheck.typed) {
+    if (firstCheck.queued) {
+      if (!opts.waitDeliverySec) {
+        out("LANE_SEND_QUEUED accepted; do not resend");
+        return 3;
+      }
+      queuedDeadline = Date.now() + opts.waitDeliverySec * 1000;
+    } else if (!firstCheck.logPath && firstCheck.typed) {
       await herdrPaneSendKeys(runner, paneId, "enter", env);
     }
   }
@@ -284,6 +202,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
   const deadlineMs = Date.now() + Math.max(0, timeoutSec) * 1000;
   let lastReason = "delivery verification timed out";
   let immediateDeliverySent = false;
+  let sawQueued = queuedDeadline !== undefined;
   for (let attempt = 0; ; attempt++) {
     const currentPane = (await herdrPaneGet(runner, paneId, env)) ?? pane;
     const screen = await herdrPaneRead(runner, paneId, env);
@@ -298,6 +217,14 @@ export async function runSend(opts: SendOptions): Promise<number> {
       out("LANE_SEND_OK");
       return 0;
     }
+    if (verdict.queued) {
+      sawQueued = true;
+      if (!opts.waitDeliverySec) {
+        out("LANE_SEND_QUEUED accepted; do not resend");
+        return 3;
+      }
+      queuedDeadline ??= Date.now() + opts.waitDeliverySec * 1000;
+    }
     lastReason = verdict.reason ?? lastReason;
     if (opts.mode === "send" && verdict.deliveryKey && !immediateDeliverySent) {
       await herdrPaneSendKeys(runner, paneId, verdict.deliveryKey, env);
@@ -305,11 +232,11 @@ export async function runSend(opts: SendOptions): Promise<number> {
       await sleep(pollIntervalMs);
       continue;
     }
-    if (Date.now() >= deadlineMs && attempt > 0) break;
-    if (timeoutSec <= 0) break;
+    if (Date.now() >= (queuedDeadline ?? deadlineMs) && attempt > 0) break;
+    if (timeoutSec <= 0 && queuedDeadline === undefined) break;
     await sleep(pollIntervalMs);
   }
 
-  out(`LANE_SEND_FAIL ${lastReason}`);
-  return 1;
+  out(sawQueued ? "LANE_SEND_QUEUED delivery not yet confirmed; do not resend" : `LANE_SEND_FAIL ${lastReason}`);
+  return sawQueued ? 3 : 1;
 }
