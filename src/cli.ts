@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { runLifecycleCli } from "./cli-lifecycle.ts";
 import { runLaunch } from "./ops/launch.ts";
 import { runSend } from "./ops/send.ts";
@@ -13,6 +14,8 @@ Usage:
     --host <mode>        local | laptop | desktop (default: LANE_HOST or desktop)
 
   lane-control send [options] <pane> <instruction-file>
+  lane-control send --amend [--answer] <pane> <policy-instruction-file>
+  lane-control send --answer <pane> <policy-answer-file>
   lane-control send [options] --text <msg> <pane>
   lane-control send --verify [--harness omo|agy|codex] [--timeout N] <pane> <marker>
   lane-control send --check [--harness omo|agy|codex] <session-path> <marker> <screen-file>
@@ -108,6 +111,20 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (subcommand === "send") {
+      if (rest[0] === "--amend" || rest[0] === "--answer") {
+        const args = rest[0] === "--amend" ? rest.slice(1) : rest;
+        const child = Bun.spawn(
+          ["bash", fileURLToPath(new URL("./ops/instruction.sh", import.meta.url)), ...args],
+          {
+            env: {
+              ...process.env,
+              LANE_CONTROL_BIN: fileURLToPath(new URL("../bin/lane-control", import.meta.url)),
+            },
+            stdin: "ignore", stdout: "inherit", stderr: "inherit",
+          },
+        );
+        return await child.exited;
+      }
       let mode: "send" | "verify" | "check" | "stop" = "send";
       let harness: HarnessName | undefined;
       let timeoutSec: number | undefined;

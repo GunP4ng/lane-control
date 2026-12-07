@@ -7,7 +7,7 @@
 - **하네스 중립 어댑터**: 각 하네스는 "띄우기 명령(`buildLaunch`), 준비 확인(`waitReady`), 지시 전달 확인(`verifyDelivery`)" 세 가지만 구현합니다.
 - **공식 `dori` CLI 위임**: lane 등록(`dori launch` / `dori adopt`)과 완료 신호 검증·종료(`dori close`)는 공식 `dori` CLI를 그대로 호출하며 사설 사본을 두지 않습니다.
 - **정책 분리**: 디스코드·바운티 규칙은 포함하지 않으며, `brief-gate`는 선택 훅(`--brief-gate` 또는 `LANE_BRIEF_GATE_CMD`)으로만 연결합니다.
-- **언어 선택 (Bun TypeScript)**: `dori` 자체가 Bun 런타임을 필수로 쓰므로 추가 런타임 부담이 없고, bash + inline Python + awk/sed 조합 대신 외부 의존성 0개의 Bun 표준 API(`Bun.spawn`, `Bun.stripANSI`, `bun:test`)로 argv 기반 안전 실행과 명확한 3-메서드 어댑터 인터페이스를 단순하게 유지할 수 있습니다.
+- **언어 선택 (Bun TypeScript)**: 하네스 제어는 Bun 표준 API로 구현합니다. 등록 브리프 정책은 기존 Bash/Python 구현을 재사용해 파일 잠금과 바이트 보존 동작을 유지합니다.
 
 ## 구조
 
@@ -21,6 +21,7 @@ bin/
 src/
   ops/launch.ts         # 선택적 brief-gate, 원격 SSH/WSL 전달, dori launch/adopt, 준비 확인
   ops/send.ts           # 입력창 사전 점검, 마커 전송 + Enter 1회 재시도, 어댑터 전달 확인, --stop
+  ops/instruction.sh    # GAP/CONFLICT/OWNER 기록, 브리프 추가 단계, 질문 답변 정책
   ops/close.ts          # 공식 `dori close` 호출
   ops/status.ts         # 공식 dori 레지스트리와 Done 실측 (읽기 전용)
   dori.ts               # 설치된 공식 dori 모듈 연동
@@ -43,6 +44,7 @@ src/
 ## 설치
 
 필수 도구: `bun` (>= 1.1), `herdr`, 공식 `dori` CLI.
+`send --amend`와 `send --answer`는 Bash, Python 3 및 Linux 표준 도구를 사용합니다.
 
 `status`와 `close --stopped`는 설치된 공식 `dori-mode-scripts`의
 `Registry`, `statusOf`, `parseSignal`, `checkDone`을 재사용합니다.
@@ -105,6 +107,12 @@ LANE_BRIEF_GATE_CMD="$HOME/.local/bin/brief-gate" \
 lane-control send w5Q:p12 instruction.md
 lane-control send --text "echo hello" w5Q:p12
 
+# GAP/CONFLICT/OWNER 세 줄을 기록하고 제거한 뒤 등록 브리프에 추가 단계 작성
+lane-control send --amend w5Q:p12 policy-instruction.md
+
+# 화면에 Question pending이 있을 때만 본문을 직접 전달 (브리프 변경 없음)
+lane-control send --answer w5Q:p12 policy-answer.md
+
 # 이전 전송 마커 재확인 (재전송 없음)
 lane-control send --verify w5Q:p12 "[lane-send-...]"
 
@@ -116,6 +124,15 @@ lane-control send --stop w5Q:p12
 ```
 
 작업 중인 `agy` 화면에 `Press up to edit queued messages`가 보이고 전송 마커가 transcript에 없으면 `send`가 `alt+m`을 한 번 보낸 뒤 다시 전달을 확인합니다. `--verify`와 `--check`는 키를 보내지 않습니다.
+
+정책 파일의 첫 세 줄은 `GAP: <목표와의 차이>`, `CONFLICT: <none 또는 대체 내용>`,
+`OWNER: Sol|Luna|lead`입니다. 헤더는 `~/.local/state/lane-send.log`에 남깁니다.
+일반 추가 지시는 열린 등록 lane 하나의 브리프에 잠금을 잡고 번호를 붙여 덧붙인 뒤,
+본문 대신 브리프 경로와 단계 번호를 전송합니다. `최종 목표`와 `성공 지표` 절의
+원본 바이트를 바꾸는 요청은 거절합니다. `DORI_CONFIG`와 `DORI_STATE_DIR`를 따르며,
+`LANE_HOST=desktop`의 브리프 변경에는 `LANE_SSH_HOST`를 지정해야 합니다.
+운영 래퍼는 `send --amend "$@"`를 호출하며 `--answer`, `--check`, `--verify`, `--stop`도
+그대로 전달할 수 있습니다. 옵션 없는 `send`는 기존 본문 직접 전달 동작입니다.
 
 ### 3) 완료 판정과 lane 닫기
 
