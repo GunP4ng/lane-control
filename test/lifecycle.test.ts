@@ -138,6 +138,23 @@ test("status lists every lane even when one lane's Done check cannot run", async
   expect(res.stdout).toMatch(/^broken\tdori=working\tdone=error\t/m);
 });
 
+test("status lists open lanes by default and closed ones only with --all or by key", async () => {
+  const f = fixture();
+  const target = join(f.root, "live.json");
+  writeFileSync(target, '{"done":true}');
+  f.lane("open", `file ${target} json:.done=true`);
+  f.lane("old", `file ${target} json:.done=true`, "closed");
+  const open = await cli(["status"], f.env);
+  expect(open.code).toBe(0);
+  expect(open.stdout).toMatch(/^open\t/m);
+  expect(open.stdout).not.toMatch(/^old\t/m);
+  const all = await cli(["status", "--all"], f.env);
+  expect(all.stdout).toMatch(/^open\t/m);
+  expect(all.stdout).toMatch(/^old\tdori=closed\t/m);
+  const one = await cli(["status", "old"], f.env);
+  expect(one.stdout).toMatch(/^old\tdori=closed\t/m);
+});
+
 test("status honors a home-expanded configured registry when no state override is set", async () => {
   const f = fixture();
   writeFileSync(f.config, JSON.stringify({ stateDir: "~/registry", defaultCwd: f.root }));

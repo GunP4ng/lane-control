@@ -19,7 +19,7 @@ Usage:
   lane-control send --stop <pane>
 
   lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--host local|laptop|desktop]
-  lane-control status [key] [--host local|laptop|desktop]
+  lane-control status [key] [--all] [--host local|laptop|desktop]
 `;
 
 function parseHarness(value: string | undefined): HarnessName {

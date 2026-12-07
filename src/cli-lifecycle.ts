@@ -7,6 +7,7 @@ export async function runLifecycleCli(command: "close" | "status", args: readonl
   let evidence: string | undefined;
   let stopped: string | undefined;
   let host: string | undefined;
+  let all = false;
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -26,6 +27,8 @@ export async function runLifecycleCli(command: "close" | "status", args: readonl
         case "--evidence": evidence = value; break;
         case "--stopped": stopped = value; break;
       }
+    } else if (command === "status" && arg === "--all") {
+      all = true;
     } else if (arg.startsWith("--")) {
       throw new Error(`unknown option: ${arg}`);
     } else {
@@ -33,8 +36,8 @@ export async function runLifecycleCli(command: "close" | "status", args: readonl
     }
   }
   if (command === "status") {
-    if (positionals.length > 1) throw new Error("usage: lane-status [key] [--host local|laptop|desktop]");
-    return runStatus({ key: positionals[0], host });
+    if (positionals.length > 1) throw new Error("usage: lane-status [key] [--all] [--host local|laptop|desktop]");
+    return runStatus({ key: positionals[0], all, host });
   }
   const key = positionals[0];
   if (positionals.length !== 1 || !key) {

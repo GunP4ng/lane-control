@@ -95,9 +95,11 @@ export async function statusLines(
   key: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
   runner: Runner = defaultRunner,
+  all = false,
 ): Promise<readonly string[]> {
   const dori = await loadDori(env);
-  const selected = key === undefined ? await dori.lanes.list() : [await dori.lanes.read(key)];
+  const selected = key !== undefined ? [await dori.lanes.read(key)]
+    : (await dori.lanes.list()).filter((lane) => all || dori.statusOf(lane) !== "closed");
   const lines: string[] = [];
   for (const lane of selected) {
     if (!lane) throw new DoriError(`no registered lane "${key}"`);

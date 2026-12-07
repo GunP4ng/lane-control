@@ -6,6 +6,8 @@ import type { Runner } from "../types.ts";
 
 export interface StatusOptions {
   readonly key?: string;
+  /** Without a key, closed lanes are listed only when this is set. */
+  readonly all?: boolean;
   readonly host?: string;
   readonly runner?: Runner;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -27,7 +29,7 @@ export async function runStatus(opts: StatusOptions): Promise<number> {
         err("STATUS_REFUSED (desktop WSL unhealthy)");
         return 4;
       }
-      const argv = [env.LANE_REMOTE_BIN || "lane-control", "status", ...(opts.key ? [opts.key] : [])];
+      const argv = [env.LANE_REMOTE_BIN || "lane-control", "status", ...(opts.key ? [opts.key] : []), ...(opts.all ? ["--all"] : [])];
       const script = [
         "set -euo pipefail",
         'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" LANE_IN_REMOTE=1',
@@ -38,7 +40,7 @@ export async function runStatus(opts: StatusOptions): Promise<number> {
       if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
       return res.code;
     }
-    for (const line of await statusLines(opts.key, env, runner)) out(line);
+    for (const line of await statusLines(opts.key, env, runner, opts.all ?? false)) out(line);
     return 0;
   } catch (error) {
     err(error instanceof Error ? error.message : String(error));
