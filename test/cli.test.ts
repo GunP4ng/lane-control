@@ -68,4 +68,25 @@ describe("CLI bin entrypoints", () => {
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("usage: lane-close");
   });
+
+  test("amend preserves check delivery receipts and answer mode refusals", async () => {
+    const root = makeTempDir();
+    const session = join(root, "session");
+    mkdirSync(session);
+    writeFileSync(join(session, "transcript.jsonl"),
+      JSON.stringify({ type: "USER_INPUT", content: "[policy-check] accepted" }) + "\n");
+    const screen = join(root, "screen");
+    writeFileSync(screen, "───\n> Auto mode: edits & safe commands auto-approved\n───\n");
+    const checked = await runBin("lane-control",
+      ["send", "--amend", "--check", "--harness", "agy", session, "[policy-check]", screen],
+      { LANE_HOST: "local" });
+    expect(checked).toEqual({ code: 0, stdout: "LANE_SEND_OK\n", stderr: "" });
+    for (const flag of ["--answer", "--amend"]) {
+      const args = flag === "--answer" ? ["--answer", "--stop", "w1:p1"]
+        : ["--amend", "--answer", "--stop", "w1:p1"];
+      const refused = await runBin("lane-control", ["send", ...args], { LANE_HOST: "local" });
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toContain("LANE_SEND_FAIL --answer requires");
+    }
+  });
 });
