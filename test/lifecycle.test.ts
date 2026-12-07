@@ -124,6 +124,20 @@ test("status reports registry states and actual Done checks without writes or sc
   expect(one.stdout).toContain("busy\tdori=working\tdone=missing");
 });
 
+test("status lists every lane even when one lane's Done check cannot run", async () => {
+  const f = fixture();
+  const target = join(f.root, "live.json");
+  writeFileSync(target, '{"done":true}');
+  f.lane("healthy", `file ${target} json:.done=true`, "done-claimed");
+  const broken = f.lane("broken", 'command ["test", "-f", "x"]');
+  const record = JSON.parse(readFileSync(broken, "utf8"));
+  writeFileSync(broken, JSON.stringify({ ...record, cwd: join(f.root, "vanished") }));
+  const res = await cli(["status"], f.env);
+  expect(res.code).toBe(0);
+  expect(res.stdout).toMatch(/^healthy\tdori=done-claimed\tdone=live\t/m);
+  expect(res.stdout).toMatch(/^broken\tdori=working\tdone=error\t/m);
+});
+
 test("status honors a home-expanded configured registry when no state override is set", async () => {
   const f = fixture();
   writeFileSync(f.config, JSON.stringify({ stateDir: "~/registry", defaultCwd: f.root }));

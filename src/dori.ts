@@ -101,10 +101,18 @@ export async function statusLines(
   const lines: string[] = [];
   for (const lane of selected) {
     if (!lane) throw new DoriError(`no registered lane "${key}"`);
-    const checks = await dori.checkDone(lane.done, async (argv, opts) => {
-      const result = await runner(argv, { ...opts, env });
-      return { code: result.code, out: result.stdout, err: result.stderr };
-    }, { cwd: lane.cwd ?? dori.settings.defaultCwd, home: dori.home });
+    let checks;
+    try {
+      checks = await dori.checkDone(lane.done, async (argv, opts) => {
+        const result = await runner(argv, { ...opts, env });
+        return { code: result.code, out: result.stdout, err: result.stderr };
+      }, { cwd: lane.cwd ?? dori.settings.defaultCwd, home: dori.home });
+    } catch (error) {
+      // One lane whose check cannot run (vanished cwd, malformed signal) must not hide every other lane.
+      lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=error\t` +
+        JSON.stringify(error instanceof Error ? error.message : String(error)));
+      continue;
+    }
     lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=${checks.every((c) => c.ok) ? "live" : "missing"}\t` +
       JSON.stringify(checks));
   }
