@@ -3,6 +3,7 @@
 # Usage: lane-send [--answer] pane instruction-file
 #        lane-send --verify pane marker | --check session-dir marker screen-file | --stop pane
 # Instruction bodies amend the registered brief; answers alone are sent directly.
+# Preserve exit 3 / LANE_SEND_QUEUED: accepted instructions must not be resent.
 set -euo pipefail
 fail() { echo "LANE_SEND_FAIL $*"; exit 1; }
 CONTROL=${LANE_CONTROL_BIN:-"$HOME/.local/share/lane-control/bin/lane-control"}
@@ -31,21 +32,6 @@ PANE=$1; MSG=$2
 [[ $GAP =~ ^GAP:\ .{4,}$ && $CONFLICT =~ ^CONFLICT:\ .{2,}$ && $OWNER =~ ^OWNER:\ (Sol|Luna|lead)([[:space:]].*)?$ ]] \
   || fail "first three lines must be 'GAP: <goal gap>', 'CONFLICT: <none|what it replaces>', 'OWNER: Sol|Luna|lead ...'"
 LOG="$HOME/.local/state/lane-send.log"
-if [[ -n "$ANSWER" ]]; then
-  # This is the operations answer policy, not a harness readiness/delivery check.
-  if [[ $LANE_HOST = desktop && -x "$HOME/.local/bin/wsl-health-check" ]]; then
-    WSL_HEALTH_HOST="$LANE_SSH_HOST" WSL_HEALTH_DISTRO="$LANE_WSL_DISTRO" \
-      "$HOME/.local/bin/wsl-health-check" >/dev/null || { echo 'LANE_SEND_FAIL desktop WSL unhealthy'; exit 4; }
-    SCREEN=$(printf 'export PATH="$HOME/.local/bin:$PATH"\nherdr pane read %q --source visible --format text\n' "$PANE" \
-      | ssh -o ConnectTimeout=10 "$LANE_SSH_HOST" "wsl --cd ~ -d $LANE_WSL_DISTRO -- bash -s") \
-      || fail "could not read pending question on $PANE"
-  else
-    SCREEN=$(herdr pane read "$PANE" --source visible --format text) \
-      || fail "could not read pending question on $PANE"
-  fi
-  [[ $SCREEN = *'Question pending'* ]] \
-    || fail "--answer needs a pending ask-user question on $PANE's screen; send a normal instruction instead"
-fi
 BODY=$(mktemp)
 AMEND=
 trap 'rm -f -- "$BODY"; if [[ -n "$AMEND" ]]; then rm -f -- "$AMEND"; fi' EXIT
@@ -127,4 +113,8 @@ mkdir -p -- "${LOG%/*}"
   printf '%s\n' "$GAP" "$CONFLICT" "$OWNER"
 } >> "$LOG"
 # Do not exec: the EXIT trap owns the stripped temporary body until send returns.
-"$CONTROL" send "$PANE" "$BODY"
+if [[ -n "$ANSWER" ]]; then
+  "$CONTROL" send --respond "$PANE" "$BODY"
+else
+  "$CONTROL" send "$PANE" "$BODY"
+fi

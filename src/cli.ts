@@ -20,6 +20,7 @@ Usage:
   lane-control send --verify [--harness omo|agy|codex] [--timeout N] <pane> <marker>
   lane-control send --check [--harness omo|agy|codex] <session-path> <marker> <screen-file>
   lane-control send --stop <pane>
+    --wait-delivery N    Wait up to N seconds for an accepted queue item; never resend
 
   lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--host local|laptop|desktop]
   lane-control status [key] [--all] [--host local|laptop|desktop]
@@ -128,6 +129,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       let mode: "send" | "verify" | "check" | "stop" = "send";
       let harness: HarnessName | undefined;
       let timeoutSec: number | undefined;
+      let answer = false;
+      let waitDeliverySec: number | undefined;
       let marker: string | undefined;
       let text: string | undefined;
       let sendGateCmd: string | undefined;
@@ -151,6 +154,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             return 2;
           }
           timeoutSec = parsed;
+          i++;
+        } else if (arg === "--respond") {
+          answer = true;
+        } else if (arg === "--wait-delivery") {
+          const parsed = Number(needValue(rest, i, arg));
+          if (!Number.isFinite(parsed) || parsed < 0) {
+            console.error("invalid --wait-delivery value");
+            return 2;
+          }
+          waitDeliverySec = parsed;
           i++;
         } else if (arg === "--marker") {
           marker = needValue(rest, i, arg);
@@ -207,6 +220,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           marker: positionals[1]!,
           harness,
           timeoutSec,
+          waitDeliverySec,
         });
       }
 
@@ -219,8 +233,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           mode: "send",
           pane: positionals[0]!,
           text,
+          answer,
           harness,
           timeoutSec,
+          waitDeliverySec,
           marker,
           sendGateCmd,
         });
@@ -234,6 +250,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         mode: "send",
         pane: positionals[0]!,
         instructionFile: positionals[1]!,
+        answer,
+        waitDeliverySec,
         harness,
         timeoutSec,
         marker,
@@ -255,6 +273,5 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 }
 
 if (import.meta.main) {
-  const code = await runCli(Bun.argv.slice(2));
-  process.exit(code);
+  process.exit(await runCli(Bun.argv.slice(2)));
 }

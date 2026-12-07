@@ -16,6 +16,7 @@ set -euo pipefail
 printf '%s\0' "$@" > "$FIXTURE/args"
 printf '%s\n' "$LANE_HOST" "$LANE_SSH_HOST" "$LANE_WSL_DISTRO" > "$FIXTURE/host"
 [[ $1 = send ]]
+if [[ ${2:-} = --respond ]]; then shift; fi
 if [[ $2 != --* ]]; then
   cat -- "$3" > "$FIXTURE/body"
   printf '%s\n' "$3" > "$FIXTURE/body-path"
@@ -23,17 +24,12 @@ fi
 echo "${FAKE_OUTPUT:-LANE_SEND_OK}"
 exit "${FAKE_RC:-0}"
 SH
-cat > "$HOME/.local/bin/herdr" <<'SH'
-#!/usr/bin/env bash
-[[ $* = 'pane read w1:p1 --source visible --format text' ]] || exit 9
-echo "${QUESTION_SCREEN:-idle}"
-SH
 cat > "$HOME/.local/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$FIXTURE/ssh-args"
 bash -s
 SH
-chmod +x "$HOME/.local/share/lane-control/bin/lane-control" "$HOME/.local/bin/"{herdr,ssh}
+chmod +x "$HOME/.local/share/lane-control/bin/lane-control" "$HOME/.local/bin/ssh"
 mkdir -p "$HOME/.dori/state/lanes"
 brief="$scratch/brief with 'quotes'.md"
 printf '## 최종 목표\nKeep this goal.\n## 성공 지표\nZero rejected follow-ups.\n## 할 일\nContinue.\n' > "$brief"
@@ -97,8 +93,7 @@ assert open(sys.argv[1], 'rb').read().startswith(open(sys.argv[2], 'rb').read())
 PY
 cp "$brief" "$scratch/before-answer"
 echo 'PASS four literal amendments, brief/step notifications, policy audit log and temporary body cleanup'
-refuse 'needs a pending ask-user question' --answer w1:p1 "$msg"
-QUESTION_SCREEN='Question pending' bash "$sender" --answer w1:p1 "$msg" > "$scratch/out"
+bash "$sender" --answer w1:p1 "$msg" > "$scratch/out"
 grep -qx LANE_SEND_OK "$scratch/out"
 tail -n +5 "$msg" > "$scratch/expected"
 cmp "$scratch/expected" "$scratch/body"
@@ -106,27 +101,12 @@ cmp "$brief" "$scratch/before-answer"
 [[ $(grep -cE '^[^ ]+ w1:p1$' "$HOME/.local/state/lane-send.log") = 4 ]]
 grep -qE '^[^ ]+ w1:p1 answer$' "$HOME/.local/state/lane-send.log"
 refuse '--answer requires' --answer --stop w1:p1
-echo 'PASS answer requires a pending question and sends directly without changing brief'
-# Remote question policy uses the selected host; delivery still belongs to lane-control.
-cat > "$HOME/.local/bin/wsl-health-check" <<'SH'
-#!/usr/bin/env bash
-[[ ${WSL_HEALTH_HOST:-} = "$LANE_SSH_HOST" && ${WSL_HEALTH_DISTRO:-} = "$LANE_WSL_DISTRO" ]] || {
-  echo 'health target differs from selected lane target' >&2
-  exit 7
-}
-exit "${HEALTH_RC:-0}"
-SH
-chmod +x "$HOME/.local/bin/wsl-health-check"
-QUESTION_SCREEN='Question pending' LANE_HOST=desktop LANE_SSH_HOST=custom-host LANE_WSL_DISTRO=custom-distro \
+echo 'PASS answer delegates question handling and sends directly without changing brief'
+# Remote answer transport and health checks belong to lane-control, not the policy shell.
+LANE_HOST=desktop LANE_SSH_HOST=custom-host LANE_WSL_DISTRO=custom-distro \
   bash "$sender" --answer w1:p1 "$msg" > "$scratch/out"
-grep -qx custom-host "$scratch/ssh-args"
-grep -Fq 'wsl --cd ~ -d custom-distro -- bash -s' "$scratch/ssh-args"
 [[ $(<"$scratch/host") = $'desktop\ncustom-host\ncustom-distro' ]]
-rc=0; HEALTH_RC=1 LANE_HOST=desktop QUESTION_SCREEN='Question pending' \
-  bash "$sender" --answer w1:p1 "$msg" > "$scratch/out" || rc=$?
-[[ $rc = 4 ]]
-grep -q '^LANE_SEND_FAIL desktop WSL unhealthy' "$scratch/out"
-echo 'PASS remote answer policy checks selected host and unhealthy WSL returns 4'
+echo 'PASS remote answer policy preserves selected host for transport'
 # The remote shell sees a different HOME/config; its registry owns the brief path.
 remote="$scratch/remote"
 mkdir -p "$remote/state/lanes"
@@ -196,7 +176,7 @@ for mode in check verify stop; do
     verify) args=(--verify w1:p1 '[literal marker]') ;;
     stop) args=(--stop w1:p1) ;;
   esac
-  for rc in 0 1 4; do
+  for rc in 0 1 3 4; do
     got=0
     FAKE_RC=$rc FAKE_OUTPUT="verdict $mode $rc" bash "$sender" "${args[@]}" > "$scratch/out" || got=$?
     [[ $got = "$rc" && $(<"$scratch/out") = "verdict $mode $rc" ]]
@@ -206,6 +186,11 @@ assert open(sys.argv[1], 'rb').read().decode().split('\0')[:-1] == ['send', *sys
 PY
   done
 done
+rc=0
+FAKE_RC=3 FAKE_OUTPUT='LANE_SEND_QUEUED accepted; do not resend' \
+  bash "$sender" w1:p1 "$msg" > "$scratch/out" || rc=$?
+[[ $rc = 3 && $(<"$scratch/out") = 'LANE_SEND_QUEUED accepted; do not resend' ]]
+[[ ! -e "$(<"$scratch/body-path")" ]]
 refuse 'registered lane' w2:p2 "$msg"
 for reason in unsent missing-log paused; do
   rc=0

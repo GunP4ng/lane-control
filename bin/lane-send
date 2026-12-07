@@ -1,3 +1,5 @@
 #!/usr/bin/env bun
+// Exit 3 / LANE_SEND_QUEUED means accepted: keep MARKER and --verify it; never resend.
+// Use --wait-delivery N to wait for persistence without submitting another copy.
 import { runCli } from "../src/cli.ts";
 process.exit(await runCli(["send", ...Bun.argv.slice(2)]));

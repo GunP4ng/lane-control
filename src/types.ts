@@ -93,6 +93,8 @@ export interface DeliveryResult {
   readonly reason: string | null;
   /** Harness key that submits a queued message during an active turn. */
   readonly deliveryKey?: string;
+  /** Accepted by the harness queue; never resend the instruction. */
+  readonly queued?: boolean;
 }
 
 export interface HarnessAdapter {
