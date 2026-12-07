@@ -1,0 +1,47 @@
+import { statusLines } from "../dori.ts";
+import {
+  checkRemoteHealth, defaultRunner, isRemoteDesktop, runRemoteBash, shellQuote, validateLaneHost,
+} from "../exec.ts";
+import type { Runner } from "../types.ts";
+
+export interface StatusOptions {
+  readonly key?: string;
+  readonly host?: string;
+  readonly runner?: Runner;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly out?: (line: string) => void;
+  readonly err?: (line: string) => void;
+}
+
+export async function runStatus(opts: StatusOptions): Promise<number> {
+  const env: Record<string, string | undefined> = {
+    ...(opts.env ?? process.env), ...(opts.host ? { LANE_HOST: opts.host } : {}),
+  };
+  const runner = opts.runner ?? defaultRunner;
+  const out = opts.out ?? console.log;
+  const err = opts.err ?? console.error;
+  try {
+    validateLaneHost(env.LANE_HOST);
+    if (isRemoteDesktop(env)) {
+      if (!(await checkRemoteHealth(runner, env))) {
+        err("STATUS_REFUSED (desktop WSL unhealthy)");
+        return 4;
+      }
+      const argv = [env.LANE_REMOTE_BIN || "lane-control", "status", ...(opts.key ? [opts.key] : [])];
+      const script = [
+        "set -euo pipefail",
+        'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" LANE_IN_REMOTE=1',
+        argv.map(shellQuote).join(" "),
+      ].join("\n") + "\n";
+      const res = await runRemoteBash(runner, script, env);
+      if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
+      if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
+      return res.code;
+    }
+    for (const line of await statusLines(opts.key, env, runner)) out(line);
+    return 0;
+  } catch (error) {
+    err(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+}

@@ -1,0 +1,190 @@
+bun test v1.4.4 (38afee6c8)
+
+test/lifecycle.test.ts:
+49 |   const f = fixture();
+50 |   const target = join(f.root, "result with 'quotes'.json");
+51 |   const record = f.lane("stopped", `file ${JSON.stringify(target)} json:.done=true`, "paused");
+52 |   const reason = `owner stopped 'it'; $(touch ${f.root}/injected)`;
+53 |   const res = await cli(["close", "stopped", "--stopped", reason], f.env);
+54 |   expect(res.code).toBe(0);
+                        ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 2
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:54:20)
+(fail) stopped closes through official dori using only the registered file and literal reason [18.30ms]
+65 |   const target = join(f.root, "done.json");
+66 |   const bytes = '{ "done": true, "result": "original", "evidence": [1, 2] }\n';
+67 |   writeFileSync(target, bytes);
+68 |   f.lane("complete", `file ${target} json:.done=true`, "done-claimed");
+69 |   const res = await cli(["close", "--stopped", "stop", "complete"], f.env);
+70 |   expect(res.code).toBe(0);
+                        ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 2
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:70:20)
+(fail) stopped preserves a completed file byte for byte [10.01ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal command ["true"] without writing or closing [9.47ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal url https://example.invalid without writing or closing [9.09ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal file guessed.json json:.done=true without writing or closing [9.07ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal file /tmp/unwanted.json without writing or closing [9.18ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=false without writing or closing [8.79ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=true; command ["true"] without writing or closing [8.99ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=true sha256=0000000000000000000000000000000000000000000000000000000000000000 without writing or closing [9.49ms]
+84 |   const f = fixture();
+85 |   const record = f.lane("refuse", done);
+86 |   const before = readFileSync(record, "utf8");
+87 |   const res = await cli(["close", "refuse", "--stopped", "stop"], f.env);
+88 |   expect(res.code).toBe(2);
+89 |   expect(res.stderr).toContain("STOPPED_REFUSED");
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "STOPPED_REFUSED"
+Received: "unknown option: --stopped\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:89:22)
+(fail) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=true json:.other=true without writing or closing [9.35ms]
+ 99 |   const live = f.lane("claimed", `file ${target} json:.done=true`, "done-claimed");
+100 |   const missing = f.lane("busy", `file ${f.root}/missing.json json:.done=true`);
+101 |   const paused = f.lane("paused", 'command ["true"]', "paused");
+102 |   const before = [live, missing, paused, target].map((p) => readFileSync(p, "utf8"));
+103 |   const res = await cli(["status"], f.env);
+104 |   expect(res.code).toBe(0);
+                         ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 2
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:104:20)
+(fail) status reports registry states and actual Done checks without writes or screen reads [9.07ms]
+114 |
+115 | test("status refuses an unknown key and stopped requires a nonempty reason", async () => {
+116 |   const f = fixture();
+117 |   const missing = await cli(["status", "absent"], f.env);
+118 |   expect(missing.code).toBe(2);
+119 |   expect(missing.stderr).toContain("no registered lane");
+                               ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "no registered lane"
+Received: "unknown subcommand: status\nlane-control — harness-neutral herdr lane control (omo, agy, codex)\n\nUsage:\n  lane-control launch [options] <key> <title> <brief> <workdir> <done-file> <thread> <model> [cwd]\n    --brief-gate <cmd>   Run optional brief-gate hook before launch\n    --no-brief-gate      Disable brief-gate hook (same as LANE_BRIEF_GATE=0)\n    --no-auto-trust      Do not auto-approve exact-cwd project trust dialog\n    --host <mode>        local | laptop | desktop (default: LANE_HOST or desktop)\n\n  lane-control send [options] <pane> <instruction-file>\n  lane-control send [options] --text <msg> <pane>\n  lane-control send --verify [--harness omo|agy|codex] [--timeout N] <pane> <marker>\n  lane-control send --check [--harness omo|agy|codex] <session-path> <marker> <screen-file>\n  lane-control send --stop <pane>\n\n  lane-control close <key> [--note TEXT] [--lesson TEXT] [--evidence PATH] [--host local|laptop|desktop]\n\n"
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:119:26)
+(fail) status refuses an unknown key and stopped requires a nonempty reason [9.08ms]
+143 |     LANE_HOST: "desktop", LANE_SSH_HOST: "selected-host", LANE_WSL_DISTRO: "selected-distro",
+144 |     LANE_REMOTE_BIN: join(repo, "bin/lane-control"),
+145 |     REMOTE_HOME: remote.root, REMOTE_CONFIG: remote.config, REMOTE_STATE: remote.state,
+146 |   };
+147 |   const before = await cli(["status", "remote"], env);
+148 |   expect(before.code).toBe(0);
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 2
+
+      at <anonymous> (/home/gunp4ng/working/lc-close-20261207/lane-control/test/lifecycle.test.ts:148:23)
+(fail) desktop status and stopped operate on the remote registry, not local cwd [10.70ms]
+
+ 0 pass
+ 13 fail
+ 22 expect() calls
+Ran 13 tests across 1 file. [134.00ms]

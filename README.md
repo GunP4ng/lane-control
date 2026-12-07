@@ -1,6 +1,6 @@
 # lane-control
 
-하네스 중립 `herdr` lane 제어 도구입니다. `omo`, `agy`, `codex` CLI를 하나의 인터페이스(`launch` / `send` / `close`)로 제어합니다.
+하네스 중립 `herdr` lane 제어 도구입니다. `omo`, `agy`, `codex` CLI를 하나의 인터페이스(`launch` / `send` / `status` / `close`)로 제어합니다.
 
 ## 원칙
 
@@ -13,14 +13,17 @@
 
 ```text
 bin/
-  lane-control          # 통합 진입점 (launch | send | close)
+  lane-control          # 통합 진입점 (launch | send | status | close)
   lane-launch           # launch 래퍼
   lane-send             # send 래퍼
   lane-close            # close 래퍼
+  lane-status           # status 래퍼
 src/
   ops/launch.ts         # 선택적 brief-gate, 원격 SSH/WSL 전달, dori launch/adopt, 준비 확인
   ops/send.ts           # 입력창 사전 점검, 마커 전송 + Enter 1회 재시도, 어댑터 전달 확인, --stop
   ops/close.ts          # 공식 `dori close` 호출
+  ops/status.ts         # 공식 dori 레지스트리와 Done 실측 (읽기 전용)
+  dori.ts               # 설치된 공식 dori 모듈 연동
   adapters/
     omo.ts              # omo 어댑터
     agy.ts              # agy 어댑터
@@ -40,6 +43,12 @@ src/
 ## 설치
 
 필수 도구: `bun` (>= 1.1), `herdr`, 공식 `dori` CLI.
+
+`status`와 `close --stopped`는 설치된 공식 `dori-mode-scripts`의
+`Registry`, `statusOf`, `parseSignal`, `checkDone`을 재사용합니다.
+기본 모듈 위치는 `~/.bun/install/global/node_modules/dori-mode-scripts/src`이며,
+다른 설치 위치는 `DORI_SCRIPTS_DIR`로 지정합니다. `DORI_CONFIG`와
+`DORI_STATE_DIR` 및 `~/` 경로는 공식 dori와 동일하게 적용됩니다.
 
 ```bash
 git clone https://github.com/GunP4ng/lane-control
@@ -108,12 +117,42 @@ lane-control send --stop w5Q:p12
 
 작업 중인 `agy` 화면에 `Press up to edit queued messages`가 보이고 전송 마커가 transcript에 없으면 `send`가 `alt+m`을 한 번 보낸 뒤 다시 전달을 확인합니다. `--verify`와 `--check`는 키를 보내지 않습니다.
 
-### 3) lane 닫기
+### 3) 완료 판정과 lane 닫기
 
 ```bash
+# 읽기 전용: dori 상태와 등록된 Done 신호의 현재 실측
+lane-status
+lane-status my-codex
+
 # 공식 `dori close`를 그대로 호출해 Done 신호가 live일 때만 닫음
-lane-control close my-codex --note "smoke verified"
+lane-close my-codex --note "smoke verified"
+
+# 소유자가 중단한 lane: 등록된 정확한 Done 파일에 stopped 결과를 쓰고 닫음
+lane-close my-codex --stopped "소유자 지시로 중단"
 ```
+
+`lane-status`는 lane마다 `key`, `dori=<상태>`, `done=live|missing`,
+각 신호의 실측 근거(JSON)를 탭으로 구분해 한 줄씩 냅니다. `done-claimed`는
+완료 주장이고 `live`는 지금 모든 Done 신호가 맞는다는 뜻입니다.
+`working`, `paused`, `done-claimed`, `closed` 등은 화면이 아닌 dori 레지스트리에서
+읽습니다. 화면의 `agent_status=done`은 완료 판정에 사용하지 않습니다.
+신호가 불충족이면 `missing`으로 표시하며 조회 자체는 exit 0입니다.
+등록되지 않은 key, 조회 오류는 exit 2, 원격 WSL 상태 불량은 exit 4입니다.
+조회는 레지스트리나 Done 파일을 변경하지 않으며, 등록된 `command` 신호는
+공식 dori 검사기가 실행하므로 읽기 전용 검사 명령을 등록해야 합니다.
+
+`--stopped`는 단일 `file <경로> json:.done=true` 형식만 허용합니다.
+경로는 절대 경로 또는 `~/`여야 하며, 공백이 있으면 Done 신호 안에서 JSON 문자열로
+인용합니다. 다른 신호, 추가 조건, 복합 신호, 상대 경로는 쓰기 없이 거절합니다.
+`cwd`로 경로를 보완하거나 `done.json`을 추측하지 않습니다.
+이미 `.done=true`이면 원본 바이트를 보존하고, 그 외에는 정확한 등록 경로에
+`{"done":true,"result":"stopped","note":"<사유>"}`를 쓴 뒤 공식 `dori close`가
+신호를 다시 실측하고 종료합니다. 빈 사유는 거절합니다.
+`LANE_HOST=desktop`에서는 `LANE_REMOTE_BIN`(기본 `lane-control`)을 통해
+대상 호스트의 레지스트리와 파일을 사용합니다. 대상에도 새 버전이 필요합니다.
+
+개발 검증: `bun test --timeout 30000`. `test/lifecycle.test.ts`는 설치된 공식
+dori 모듈/CLI와 격리된 레지스트리를 사용하며 실제 운영 lane은 닫지 않습니다.
 
 ## 새 하네스 추가 방법
 
