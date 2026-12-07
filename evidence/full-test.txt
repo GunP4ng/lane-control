@@ -1,0 +1,63 @@
+bun test v1.4.4 (38afee6c8)
+
+test/adapters.test.ts:
+(pass) model specification parsing > parses valid omo, agy, and codex specs [0.08ms]
+(pass) model specification parsing > rejects malformed specs for every harness [0.08ms]
+(pass) Linux binary resolution for codex > detects Windows WSL interop paths [0.04ms]
+(pass) Linux binary resolution for codex > prefers Linux nvm binary over Windows interop PATH entries [1.05ms]
+(pass) trust dialog evaluation > approves only when exact cwd and active affirmative selection match [0.15ms]
+(pass) trust dialog evaluation > refuses mismatched path, non-affirmative selection, or unrelated question [0.04ms]
+(pass) adapter session delivery verification > codex matches nested rollout JSONL by cwd and treats placeholder prompt as empty [0.96ms]
+(pass) adapter session delivery verification > agy matches transcript USER_INPUT by agentSessionId and ignores Auto mode placeholder [0.76ms]
+(pass) adapter session delivery verification > omo verifyDelivery matches ~/.omo/agent/sessions/--cwd-- [0.53ms]
+
+test/close.test.ts:
+(pass) lane-control close > delegates directly to official dori close and forwards options and exit code [0.21ms]
+(pass) lane-control close > preserves exit 2 when official dori close refuses because Done signal is not live [0.15ms]
+(pass) lane-control close > refuses remote close with exit 4 when wsl-health-check fails [0.91ms]
+
+test/agy-send.test.ts:
+(pass) delivers a queued instruction during an active agy turn [0.97ms]
+(pass) detects a queue appearing after the first Enter check [0.53ms]
+(pass) fails without repeating immediate delivery when the queue persists [0.48ms]
+(pass) leaves an already delivered instruction alone [0.56ms]
+(pass) does not flush when no queue hint is visible [0.53ms]
+(pass) verify mode observes a queue without delivering it [0.39ms]
+(pass) does not flush a blocked pane [0.45ms]
+(pass) does not flush a paused goal [0.38ms]
+(pass) retries Enter for unsubmitted text instead of flushing [0.54ms]
+(pass) offline queued-screen check requires a transcript receipt [0.30ms]
+
+test/launch.test.ts:
+(pass) lane-control launch > concurrent working omo lanes without a goal still set and verify effort through the CLI [2021.98ms]
+(pass) lane-control launch > missing-goal recovery rejects nonworking, foreign agents, trust prompts, and other launch failures [23.29ms]
+(pass) lane-control launch > working missing-goal lane fails when requested effort cannot be verified [12.85ms]
+(pass) lane-control launch > omo routing preserves literal brief without shell injection or extra state files [2.57ms]
+(pass) lane-control launch > omo effort stepping sends shift+tab until footer shows effort or exits 5 [24.44ms]
+(pass) lane-control launch > agy adoption grants full access with literal args without mutating settings.json [8.40ms]
+(pass) lane-control launch > agy blocked startup exits 3 and resolves relative done path once [7.69ms]
+(pass) lane-control launch > agy auto-approves exact-cwd trust prompt once and refuses mismatched cwd [18.02ms]
+(pass) lane-control launch > codex launches Linux binary with full access, model, reasoning effort, and cwd via dori adopt [7.68ms]
+(pass) lane-control launch > invalid agy and codex model specifications create no pane [0.78ms]
+(pass) lane-control launch > brief-gate is an optional hook; when configured only explicit 0 opts out [8.89ms]
+(pass) lane-control launch > desktop remote routing uses wsl-health-check and ssh only when health checker exists [180.25ms]
+
+test/cli.test.ts:
+(pass) CLI bin entrypoints > lane-control --help exits 0 and documents launch, send, and close [9.41ms]
+(pass) CLI bin entrypoints > lane-launch rejects wrong arg count with exit 2 [8.86ms]
+(pass) CLI bin entrypoints > lane-send --check works via bin wrapper for omo, agy, and codex [10.08ms]
+(pass) CLI bin entrypoints > lane-close rejects missing key with exit 2 [8.97ms]
+
+test/send.test.ts:
+(pass) lane-control send --check (ported from lane-send.test.sh + new harnesses) > omo check rejects unsent, missing-log, paused and accepts delivered [0.68ms]
+(pass) lane-control send --check (ported from lane-send.test.sh + new harnesses) > codex check verifies rollout JSONL and empty prompt [0.54ms]
+(pass) lane-control send live flow, Enter retry, and --stop > retries Enter once when text remains in the prompt box after first Enter [0.76ms]
+(pass) lane-control send live flow, Enter retry, and --stop > refuses to send when input box already holds text [0.27ms]
+(pass) lane-control send live flow, Enter retry, and --stop > --stop sends escape and reports LANE_STOP_OK once pane leaves working [0.20ms]
+
+ 43 pass
+ 0 fail
+ 217 expect() calls
+Ran 43 tests across 6 files. [2.38s]
+
+EXIT_CODE=0

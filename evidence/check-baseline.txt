@@ -1,0 +1,6 @@
+$ bunx tsc --noEmit
+error TS2688: Cannot find type definition file for 'bun-types'.
+  The file is in the program because:
+    Entry point of type library 'bun-types' specified in compilerOptions
+
+EXIT_CODE=2

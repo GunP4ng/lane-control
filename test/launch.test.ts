@@ -70,6 +70,11 @@ case "$action" in
       printf -- '- Persist each milestone with bun /installed/dori/cli.ts report %s --kind milestone|question.\\n' "$key"
     else
       printf '%s\\n' "\${opts[model]}" > "$FIXTURE/omo-model"
+      if [[ -n "\${FIXTURE_STARTUP:-}" ]]; then
+        printf 'LAUNCHED %s pane=herdr:w5Q:p1 tab=fixture\\n' "$key"
+        printf '%s %s herdr:w5Q:p1: fixture startup after 190 s\\n' "$FIXTURE_STARTUP" "$key"
+        exit "\${FIXTURE_LAUNCH_EXIT:-3}"
+      fi
     fi ;;
   adopt)
     [[ \${opts[pane]} = herdr:w5Q:p1 ]]
@@ -141,6 +146,9 @@ printf '%s\\n' "$PATH" > "$FIXTURE/codex-path"
     PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     LANE_HOST: "laptop",
     ANTIGRAVITY_CLI_CONFIG_DIR: agyDir,
+    TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? "",
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? "",
   };
 
   return { root, home, binDir, brief, workdir, env };
@@ -153,6 +161,82 @@ afterEach(() => {
 });
 
 describe("lane-control launch", () => {
+  test("concurrent working omo lanes without a goal still set and verify effort through the CLI", async () => {
+    const results = await Promise.all(["pi", "omo"].map(async (agent) => {
+      const f = createFixture({
+        herdrAgent: agent,
+        herdrScreenScript: `  'pane read')
+    if [[ -f "$FIXTURE/keys-sent" ]]; then
+      printf 'working\\nfooter effort high\\n'
+    else
+      printf 'working\\nfooter effort medium\\n'
+    fi ;;`,
+      });
+      const child = Bun.spawn([
+        join(import.meta.dir, "../bin/lane-launch"),
+        `fixture-${agent}`, "working", f.brief, f.workdir, "STATUS.json", "none",
+        "chatgpt-subscription/gpt-6-sol:high",
+      ], {
+        env: { ...process.env, ...f.env, FIXTURE_STARTUP: "STARTUP_NO_GOAL" },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      return { f, agent, code, stdout, stderr };
+    }));
+    for (const { f, agent, code, stdout, stderr } of results) {
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      expect(stdout).toContain(`EFFORT_OK fixture-${agent} high`);
+      expect(readFileSync(join(f.root, "keys-sent"), "utf8")).toBe("shift+tab\n");
+    }
+  }, 30000);
+
+  test("missing-goal recovery rejects nonworking, foreign agents, trust prompts, and other launch failures", async () => {
+    for (const scenario of [
+      { agent: "pi", status: "blocked" },
+      { agent: "pi", status: "idle" },
+      { agent: "pi", status: "done" },
+      { agent: "pi", status: "null" },
+      { agent: "shell", status: "working" },
+      { agent: "agy", status: "working" },
+      { agent: "pi", status: "working", screen: "Do you trust the contents of this project?\n/other\n❯ 1. Yes, I trust this folder" },
+      { agent: "pi", status: "working", startup: "STARTUP_ERROR" },
+      { agent: "pi", status: "working", startup: "STARTUP_UNCONFIRMED" },
+    ]) {
+      const f = createFixture({ herdrAgent: scenario.agent, herdrStatus: scenario.status });
+      const code = await runLaunch({
+        key: "fixture", title: "refuse", brief: f.brief, workdir: f.workdir,
+        doneFile: "STATUS.json", thread: "none", model: "omo:model:high",
+        env: {
+          ...f.env, FIXTURE_STARTUP: scenario.startup ?? "STARTUP_NO_GOAL",
+          FIXTURE_SCREEN: scenario.screen ?? "footer effort high",
+        },
+        sleep: async () => {}, out: () => {}, err: () => {},
+      });
+      expect({ scenario, code }).toEqual({ scenario, code: 3 });
+      expect(existsSync(join(f.root, "keys-sent"))).toBe(false);
+    }
+  });
+
+  test("working missing-goal lane fails when requested effort cannot be verified", async () => {
+    const f = createFixture({ herdrAgent: "pi" });
+    const out: string[] = [];
+    const code = await runLaunch({
+      key: "fixture", title: "effort fail", brief: f.brief, workdir: f.workdir,
+      doneFile: "STATUS.json", thread: "none", model: "omo:model:xhigh",
+      env: { ...f.env, FIXTURE_STARTUP: "STARTUP_NO_GOAL", FIXTURE_SCREEN: "footer effort medium" },
+      sleep: async () => {}, out: (line) => out.push(line), err: (line) => out.push(line),
+    });
+    expect(code).toBe(5);
+    expect(out).toContain("EFFORT_FAIL fixture footer never showed effort xhigh");
+    expect(readFileSync(join(f.root, "keys-sent"), "utf8").trim().split("\n")).toEqual(
+      Array(6).fill("shift+tab"),
+    );
+  });
+
   test("omo routing preserves literal brief without shell injection or extra state files", async () => {
     const f = createFixture();
     const title = `Lane's $(touch ${f.root}/title-injected)`;

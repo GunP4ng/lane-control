@@ -35,6 +35,8 @@ src/
 | `agy` | `agy:<model>:<effort>` (`low\|medium\|high\|xhigh\|max`) | `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `agy --model ... --effort ... --settings <세션 전용 권한> --dangerously-skip-permissions -i <프롬프트>` (항상 전체 권한, 기존 `settings.json` 미수정) | `herdr pane get` 폴링 (`working\|idle\|done`); 화면에 `Do you trust the contents of this project?`가 뜨면 경로가 `cwd`와 정확히 같고 `Yes`가 선택된 경우에만 Enter 1회 후 재확인, 그 외 `blocked`는 exit 3 | `$ANTIGRAVITY_CLI_CONFIG_DIR/brain/<agent_session>/.system_generated/logs/transcript.jsonl`의 `USER_INPUT` 마커 + 입력창 비어 있음(`Auto mode:` 플레이스홀더 허용) |
 | `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> --dangerously-bypass-approvals-and-sandbox <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`codex:working\|idle\|done`); 정확한 `cwd` 신뢰 창만 1회 승인, 로그인 필요/Daybreak 불일치/`blocked` 시 exit 3 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
 
+`omo` 시작이 `STARTUP_NO_GOAL`(exit 3)로 끝나도, 출력에 나온 같은 pane이 현재 `pi`/`omo`의 `working` 상태이고 신뢰 창이 없으면 effort 설정·검증을 계속합니다. 목표 표시만으로 정상 작업을 거부하지 않습니다. 다른 시작 실패나 `blocked`/비작업 상태는 기존 실패로 남고, 요청한 effort를 푸터에서 확인하지 못하면 exit 5로 끝납니다.
+
 ## 설치
 
 필수 도구: `bun` (>= 1.1), `herdr`, 공식 `dori` CLI.

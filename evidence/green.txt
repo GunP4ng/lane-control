@@ -1,0 +1,14 @@
+bun test v1.4.4 (38afee6c8)
+
+test/launch.test.ts:
+(pass) lane-control launch > concurrent working omo lanes without a goal still set and verify effort through the CLI [2022.97ms]
+(pass) lane-control launch > missing-goal recovery rejects nonworking, foreign agents, trust prompts, and other launch failures [22.54ms]
+(pass) lane-control launch > working missing-goal lane fails when requested effort cannot be verified [12.60ms]
+
+ 3 pass
+ 9 filtered out
+ 0 fail
+ 27 expect() calls
+Ran 3 tests across 1 file. [2.07s]
+
+EXIT_CODE=0

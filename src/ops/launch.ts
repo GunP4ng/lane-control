@@ -8,6 +8,8 @@ import {
   buildShellCommand,
   checkRemoteHealth,
   defaultRunner,
+  herdrPaneGet,
+  herdrPaneRead,
   herdrPaneRun,
   herdrTabCreate,
   isRemoteDesktop,
@@ -16,6 +18,7 @@ import {
   shellQuote,
   validateLaneHost,
 } from "../exec.ts";
+import { evaluateTrustDialog } from "../screen.ts";
 import { ModelSpecError, type Runner } from "../types.ts";
 
 export interface LaunchOptions {
@@ -221,12 +224,24 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     );
     if (doriRes.stdout.trimEnd()) out(doriRes.stdout.trimEnd());
     if (doriRes.stderr.trimEnd()) err(doriRes.stderr.trimEnd());
+    let pane = parsePaneFromLaunchOut(doriRes.stdout);
     if (doriRes.code !== 0) {
       out(`DORI_LAUNCH_EXIT=${doriRes.code}`);
-      return doriRes.code;
+      const missingGoal = doriRes.code === 3 && pane && doriRes.stdout.split(/\r?\n/).some(
+        (line) => line.startsWith(`STARTUP_NO_GOAL ${opts.key} ${pane}:`),
+      );
+      if (!missingGoal) return doriRes.code;
+
+      const paneId = normalizePaneId(pane);
+      const info = await herdrPaneGet(runner, paneId, gatedEnv);
+      if (!info || !adapter.herdrAgents.includes(info.agent ?? "") || info.agentStatus !== "working") {
+        return doriRes.code;
+      }
+      const screen = await herdrPaneRead(runner, paneId, gatedEnv);
+      if (evaluateTrustDialog(screen, cwd).kind !== "none") return doriRes.code;
+      out(`STARTUP_WORKING ${opts.key} ${pane} goal not visible; checking readiness`);
     }
 
-    let pane = parsePaneFromLaunchOut(doriRes.stdout);
     if (!pane) {
       const sync = await runner(["dori", "sync"], { env: gatedEnv, timeoutMs: 30_000 });
       pane = parsePaneFromDoriSync(sync.stdout, opts.key);

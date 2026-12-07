@@ -1,0 +1,46 @@
+bun test v1.4.4 (38afee6c8)
+
+test/launch.test.ts:
+186 |         child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+187 |       ]);
+188 |       return { f, agent, code, stdout, stderr };
+189 |     }));
+190 |     for (const { f, agent, code, stdout, stderr } of results) {
+191 |       expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "code": 0,
++   "code": 3,
+    "stderr": "",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (<repo>/test/launch.test.ts:191:32)
+(fail) lane-control launch > concurrent working omo lanes without a goal still set and verify effort through the CLI [21.36ms]
+(pass) lane-control launch > missing-goal recovery rejects nonworking, foreign agents, trust prompts, and other launch failures [15.50ms]
+228 |       key: "fixture", title: "effort fail", brief: f.brief, workdir: f.workdir,
+229 |       doneFile: "STATUS.json", thread: "none", model: "omo:model:xhigh",
+230 |       env: { ...f.env, FIXTURE_STARTUP: "STARTUP_NO_GOAL", FIXTURE_SCREEN: "footer effort medium" },
+231 |       sleep: async () => {}, out: (line) => out.push(line), err: (line) => out.push(line),
+232 |     });
+233 |     expect(code).toBe(5);
+                       ^
+error: expect(received).toBe(expected)
+
+Expected: 5
+Received: 3
+
+      at <anonymous> (<repo>/test/launch.test.ts:233:18)
+(fail) lane-control launch > working missing-goal lane fails when requested effort cannot be verified [2.75ms]
+
+ 1 pass
+ 9 filtered out
+ 2 fail
+ 20 expect() calls
+Ran 3 tests across 1 file. [49.00ms]
+
+EXIT_CODE=1
