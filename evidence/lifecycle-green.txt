@@ -1,0 +1,21 @@
+bun test v1.4.4 (38afee6c8)
+
+test/lifecycle.test.ts:
+(pass) stopped closes through official dori using only the registered file and literal reason [35.84ms]
+(pass) stopped preserves a completed file byte for byte [33.15ms]
+(pass) stopped refuses unsupported signal command ["true"] without writing or closing [12.14ms]
+(pass) stopped refuses unsupported signal url https://example.invalid without writing or closing [13.47ms]
+(pass) stopped refuses unsupported signal file guessed.json json:.done=true without writing or closing [13.27ms]
+(pass) stopped refuses unsupported signal file /tmp/unwanted.json without writing or closing [12.58ms]
+(pass) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=false without writing or closing [12.43ms]
+(pass) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=true; command ["true"] without writing or closing [14.20ms]
+(pass) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=true sha256=0000000000000000000000000000000000000000000000000000000000000000 without writing or closing [14.20ms]
+(pass) stopped refuses unsupported signal file /tmp/unwanted.json json:.done=true json:.other=true without writing or closing [11.18ms]
+(pass) status reports registry states and actual Done checks without writes or screen reads [28.08ms]
+(pass) status refuses an unknown key and stopped requires a nonempty reason [21.00ms]
+(pass) desktop status and stopped operate on the remote registry, not local cwd [95.06ms]
+
+ 13 pass
+ 0 fail
+ 68 expect() calls
+Ran 13 tests across 1 file. [320.00ms]

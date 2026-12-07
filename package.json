@@ -8,7 +8,8 @@
     "lane-control": "./bin/lane-control",
     "lane-launch": "./bin/lane-launch",
     "lane-send": "./bin/lane-send",
-    "lane-close": "./bin/lane-close"
+    "lane-close": "./bin/lane-close",
+    "lane-status": "./bin/lane-status"
   },
   "scripts": {
     "test": "bun test",

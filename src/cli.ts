@@ -1,4 +1,4 @@
-import { runClose } from "./ops/close.ts";
+import { runLifecycleCli } from "./cli-lifecycle.ts";
 import { runLaunch } from "./ops/launch.ts";
 import { runSend } from "./ops/send.ts";
 import type { HarnessName } from "./types.ts";
@@ -18,7 +18,8 @@ Usage:
   lane-control send --check [--harness omo|agy|codex] <session-path> <marker> <screen-file>
   lane-control send --stop <pane>
 
-  lane-control close <key> [--note TEXT] [--lesson TEXT] [--evidence PATH] [--host local|laptop|desktop]
+  lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--host local|laptop|desktop]
+  lane-control status [key] [--host local|laptop|desktop]
 `;
 
 function parseHarness(value: string | undefined): HarnessName {
@@ -223,49 +224,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       });
     }
 
-    if (subcommand === "close") {
-      let note: string | undefined;
-      let lesson: string | undefined;
-      let evidence: string | undefined;
-      let host: string | undefined;
-      const positionals: string[] = [];
-
-      for (let i = 0; i < rest.length; i++) {
-        const arg = rest[i]!;
-        if (arg === "--note") {
-          note = needValue(rest, i, arg);
-          i++;
-        } else if (arg === "--lesson") {
-          lesson = needValue(rest, i, arg);
-          i++;
-        } else if (arg === "--evidence") {
-          evidence = needValue(rest, i, arg);
-          i++;
-        } else if (arg === "--host") {
-          host = needValue(rest, i, arg);
-          i++;
-        } else if (arg === "--") {
-          positionals.push(...rest.slice(i + 1));
-          break;
-        } else if (arg.startsWith("--")) {
-          console.error(`unknown option: ${arg}`);
-          return 2;
-        } else {
-          positionals.push(arg);
-        }
-      }
-
-      if (positionals.length !== 1) {
-        console.error("usage: lane-close <key> [--note TEXT] [--lesson TEXT] [--evidence PATH]");
-        return 2;
-      }
-      return await runClose({
-        key: positionals[0]!,
-        note,
-        lesson,
-        evidence,
-        host,
-      });
+    if (subcommand === "close" || subcommand === "status") {
+      return await runLifecycleCli(subcommand, rest);
     }
 
     console.error(`unknown subcommand: ${subcommand}`);

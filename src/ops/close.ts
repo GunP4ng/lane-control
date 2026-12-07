@@ -7,9 +7,11 @@ import {
   validateLaneHost,
 } from "../exec.ts";
 import type { Runner } from "../types.ts";
+import { markStopped } from "../dori.ts";
 
 export interface CloseOptions {
   readonly key: string;
+  readonly stopped?: string;
   readonly note?: string;
   readonly lesson?: string;
   readonly evidence?: string;
@@ -56,10 +58,14 @@ export async function runClose(opts: CloseOptions): Promise<number> {
       out(`CLOSE_REFUSED ${opts.key} (desktop WSL unhealthy)`);
       return 4;
     }
+    const remoteArgv = opts.stopped === undefined ? argv : [
+      env.LANE_REMOTE_BIN || "lane-control", "close", opts.key, "--stopped", opts.stopped,
+      ...argv.slice(3),
+    ];
     const script = [
       "set -euo pipefail",
       'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1',
-      argv.map(shellQuote).join(" "),
+      remoteArgv.map(shellQuote).join(" "),
     ].join("\n") + "\n";
     const res = await runRemoteBash(runner, script, env);
     if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
@@ -67,6 +73,14 @@ export async function runClose(opts: CloseOptions): Promise<number> {
     return res.code;
   }
 
+  if (opts.stopped !== undefined) {
+    try {
+      await markStopped({ key: opts.key, reason: opts.stopped }, env);
+    } catch (error) {
+      err(error instanceof Error ? error.message : String(error));
+      return 2;
+    }
+  }
   const res = await runner(argv, { env: { ...env, HERDR_GATED: "1" }, timeoutMs: 120_000 });
   if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
   if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
