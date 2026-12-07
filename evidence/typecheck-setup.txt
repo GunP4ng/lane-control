@@ -1,0 +1,11 @@
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [5]
+
+installed typescript@7.0.2 with binaries:
+ - tsc
+installed bun-types@1.4.5
+
+5 packages installed [375.00ms]
+
+EXIT_CODE=0
