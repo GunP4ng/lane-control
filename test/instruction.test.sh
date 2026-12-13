@@ -74,7 +74,7 @@ for n in 1 2 3 4; do
   printf 'GAP: prove wrapper\nCONFLICT: continues previous step\nOWNER: lead\n\nliteral $(touch %s/injected) step %s\n' "$scratch" "$n" > "$msg"
   bash "$sender" w1:p1 "$msg" > "$scratch/out"
   grep -qx LANE_SEND_OK "$scratch/out"
-  printf '%s의 추가 단계 %s을 읽고 이어서 하라\n' "$brief" "$n" > "$scratch/expected"
+  printf '%s의 추가 단계 %s을 읽고 그 단계의 지시대로 하라\n' "$brief" "$n" > "$scratch/expected"
   cmp "$scratch/expected" "$scratch/body"
   grep -Fq "literal \$(touch $scratch/injected) step $n" "$brief"
   grep -q "^## 추가 단계 $n (" "$brief"
