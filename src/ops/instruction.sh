@@ -96,7 +96,7 @@ with brief.open("r+b") as stream:
     stream.write(after)
     stream.flush()
     os.fsync(stream.fileno())
-print(f"{brief}의 추가 단계 {number}을 읽고 이어서 하라")
+print(f"{brief}의 추가 단계 {number}을 읽고 그 단계의 지시대로 하라")
 LANE_AMEND_PY
 PY
   } > "$AMEND"
