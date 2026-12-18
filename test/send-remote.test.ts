@@ -21,6 +21,23 @@ test("remote answer health checks the selected target and refuses before SSH whe
   expect(out).toEqual(["LANE_SEND_FAIL desktop WSL unhealthy"]);
 });
 
+test("remote transport forwards --command options and the raw slash command as argv", async () => {
+  let script = "";
+  const runner: Runner = async (argv, opts) => {
+    if (argv[0] !== "ssh") return { code: 0, stdout: "", stderr: "" };
+    script = opts?.stdin ?? "";
+    return { code: 0, stdout: "COMMAND_OK w1:p1 /fast on ⚡\n", stderr: "" };
+  };
+  const out: string[] = [];
+  const code = await runRemoteSend({
+    mode: "command", harness: "omo", timeoutSec: 5, pane: "w1:p1", command: "/fast on",
+  }, { HOME: "/tmp/fixture-home", LANE_SSH_HOST: "selected-host" },
+  runner, (line) => out.push(line), () => {});
+  expect(script).toContain("send --command --harness omo --timeout 5 w1:p1 '/fast on'");
+  expect(code).toBe(0);
+  expect(out).toEqual(["COMMAND_OK w1:p1 /fast on ⚡"]);
+});
+
 test("remote transport forwards answer and delivery-wait options and preserves queued exit 3", async () => {
   let script = "";
   const runner: Runner = async (argv, opts) => {

@@ -38,6 +38,7 @@ describe("CLI bin entrypoints", () => {
     expect(res.code).toBe(0);
     expect(res.stdout).toContain("lane-control launch");
     expect(res.stdout).toContain("lane-control send");
+    expect(res.stdout).toContain("--command");
     expect(res.stdout).toContain("lane-control close");
   });
 
@@ -61,6 +62,16 @@ describe("CLI bin entrypoints", () => {
     const res = await runBin("lane-send", ["--check", "--harness", "agy", agyDir, "[m1]", screen]);
     expect(res.code).toBe(0);
     expect(res.stdout.trim()).toBe("LANE_SEND_OK");
+  });
+
+  test("lane-control send --command rejects non-allowlisted input before touching a pane", async () => {
+    const refused = await runBin("lane-control", ["send", "--command", "w1:p1", "/stop"], { LANE_HOST: "local" });
+    expect(refused.code).toBe(2);
+    expect(refused.stdout).toMatch(/^COMMAND_REFUSED /);
+    expect(refused.stderr).toBe("");
+    const usage = await runBin("lane-control", ["send", "--command", "w1:p1"], { LANE_HOST: "local" });
+    expect(usage.code).toBe(2);
+    expect(usage.stdout).toContain("COMMAND_REFUSED usage");
   });
 
   test("lane-close rejects missing key with exit 2", async () => {
