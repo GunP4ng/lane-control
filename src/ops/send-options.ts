@@ -22,6 +22,20 @@ export interface SendStopOptions {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
+export interface SendCommandOptions {
+  readonly mode: "command";
+  readonly pane: string;
+  readonly command: string;
+  readonly harness?: HarnessName;
+  readonly timeoutSec?: number;
+  readonly pollIntervalMs?: number;
+  readonly runner?: Runner;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly out?: (line: string) => void;
+  readonly err?: (line: string) => void;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
 export interface SendLiveOptions {
   readonly mode: "send" | "verify";
   readonly pane: string;
@@ -42,4 +56,4 @@ export interface SendLiveOptions {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-export type SendOptions = SendCheckOptions | SendStopOptions | SendLiveOptions;
+export type SendOptions = SendCheckOptions | SendStopOptions | SendLiveOptions | SendCommandOptions;

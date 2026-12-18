@@ -20,6 +20,7 @@ Usage:
   lane-control send --verify [--harness omo|agy|codex] [--timeout N] <pane> <marker>
   lane-control send --check [--harness omo|agy|codex] <session-path> <marker> <screen-file>
   lane-control send --stop <pane>
+  lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"
     --wait-delivery N    Wait up to N seconds for an accepted queue item; never resend
 
   lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--host local|laptop|desktop]
@@ -126,7 +127,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         );
         return await child.exited;
       }
-      let mode: "send" | "verify" | "check" | "stop" = "send";
+      let mode: "send" | "verify" | "check" | "stop" | "command" = "send";
       let harness: HarnessName | undefined;
       let timeoutSec: number | undefined;
       let answer = false;
@@ -144,6 +145,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           mode = "verify";
         } else if (arg === "--stop") {
           mode = "stop";
+        } else if (arg === "--command") {
+          mode = "command";
         } else if (arg === "--harness") {
           harness = parseHarness(needValue(rest, i, arg));
           i++;
@@ -221,6 +224,26 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           harness,
           timeoutSec,
           waitDeliverySec,
+        });
+      }
+
+      if (mode === "command") {
+        if (text !== undefined || answer) {
+          console.log("COMMAND_REFUSED cannot combine --command with --text or --respond");
+          return 2;
+        }
+        if (positionals.length !== 2) {
+          console.log(
+            'COMMAND_REFUSED usage: lane-send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"',
+          );
+          return 2;
+        }
+        return await runSend({
+          mode: "command",
+          pane: positionals[0]!,
+          command: positionals[1]!,
+          harness,
+          timeoutSec,
         });
       }
 

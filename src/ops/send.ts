@@ -5,16 +5,27 @@ import {
   defaultRunner,
   herdrPaneGet,
   herdrPaneRead,
+  herdrPaneRun,
   herdrPaneSendKeys,
   herdrPaneSendText,
   isHerdrPaneId,
   isRemoteDesktop,
   normalizePaneId,
 } from "../exec.ts";
+import type { Runner } from "../types.ts";
 import { runAnswer } from "./answer.ts";
+import {
+  appendCommandReceipt,
+  extractCommandFooter,
+  footerFragment,
+  parseAllowedCommand,
+  type ParsedCommand,
+  primaryFooterLine,
+  verifyCommandFooter,
+} from "./send-command.ts";
 import { runRemoteSend } from "./send-remote.ts";
-import type { SendOptions } from "./send-options.ts";
-export type { SendCheckOptions, SendStopOptions, SendLiveOptions, SendOptions } from "./send-options.ts";
+import type { SendCommandOptions, SendOptions } from "./send-options.ts";
+export type { SendCheckOptions, SendStopOptions, SendCommandOptions, SendLiveOptions, SendOptions } from "./send-options.ts";
 
 function makeMarker(): string {
   const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -25,6 +36,15 @@ function makeMarker(): string {
 export async function runSend(opts: SendOptions): Promise<number> {
   const env = opts.env ?? process.env;
   const out = opts.out ?? ((line: string) => console.log(line));
+  let parsedCommand: ParsedCommand | undefined;
+  if (opts.mode === "command") {
+    const parsed = parseAllowedCommand(opts.command);
+    if (!parsed.ok) {
+      out(`COMMAND_REFUSED ${parsed.reason}`);
+      return 2;
+    }
+    parsedCommand = parsed.command;
+  }
 
   if (opts.mode === "check") {
     if (!existsSync(opts.screenFile)) {
@@ -58,9 +78,9 @@ export async function runSend(opts: SendOptions): Promise<number> {
   const paneId = normalizePaneId(opts.pane);
 
   if (!isHerdrPaneId(paneId)) {
-    const prefix = opts.mode === "stop" ? "LANE_STOP_FAIL" : "LANE_SEND_FAIL";
+    const prefix = opts.mode === "stop" ? "LANE_STOP_FAIL" : opts.mode === "command" ? "COMMAND_REFUSED" : "LANE_SEND_FAIL";
     out(`${prefix} not a herdr pane id (hc terminals are not supported): ${opts.pane}`);
-    return 1;
+    return opts.mode === "command" ? 2 : 1;
   }
 
   if (opts.mode === "send") {
@@ -92,7 +112,22 @@ export async function runSend(opts: SendOptions): Promise<number> {
   }
 
   if (isRemoteDesktop(env)) {
-    return runRemoteSend({ ...opts, pane: paneId }, env, runner, out, err);
+    if (opts.mode !== "command") {
+      return runRemoteSend({ ...opts, pane: paneId }, env, runner, out, err);
+    }
+    let receipt: string | undefined;
+    const code = await runRemoteSend(
+      { ...opts, pane: paneId },
+      env,
+      runner,
+      (line) => {
+        out(line);
+        if (line.startsWith("COMMAND_OK ") || line.startsWith("COMMAND_UNCONFIRMED ")) receipt = line;
+      },
+      err,
+    );
+    if (receipt) appendCommandReceipt(env, paneId, opts.command, receipt);
+    return code;
   }
 
   if (opts.mode === "stop") {
@@ -117,6 +152,14 @@ export async function runSend(opts: SendOptions): Promise<number> {
     }
     out(`LANE_STOP_FAIL still ${lastStatus} after ${Math.round((maxAttempts * intervalMs) / 1000)}s`);
     return 1;
+  }
+
+  if (opts.mode === "command") {
+    if (!parsedCommand) {
+      out("COMMAND_REFUSED command validation missing");
+      return 2;
+    }
+    return await runCommandMode(opts, parsedCommand, paneId, runner, env, out, sleep);
   }
 
   // Live send or verify on local host.
@@ -239,4 +282,68 @@ export async function runSend(opts: SendOptions): Promise<number> {
 
   out(sawQueued ? "LANE_SEND_QUEUED delivery not yet confirmed; do not resend" : `LANE_SEND_FAIL ${lastReason}`);
   return sawQueued ? 3 : 1;
+}
+
+async function runCommandMode(
+  opts: SendCommandOptions,
+  command: ParsedCommand,
+  paneId: string,
+  runner: Runner,
+  env: Readonly<Record<string, string | undefined>>,
+  out: (line: string) => void,
+  sleep: (ms: number) => Promise<void>,
+): Promise<number> {
+  const pane = await herdrPaneGet(runner, paneId, env);
+  if (!pane) {
+    out(`COMMAND_UNCONFIRMED ${paneId} ${opts.command} pane not found`);
+    return 1;
+  }
+  const adapter = detectAdapterForPane(pane, opts.harness);
+  const initialScreen = await herdrPaneRead(runner, paneId, env);
+  const preCheck = await adapter.verifyDelivery({
+    pane,
+    marker: "__LANE_COMMAND_PRECHECK__",
+    screenText: initialScreen,
+    sinceMs: Date.now() + 60_000,
+    env,
+  });
+  if (preCheck.typed) {
+    out(
+      `COMMAND_UNCONFIRMED ${paneId} ${opts.command} input box already holds text: ${preCheck.typed.slice(0, 60)}`,
+    );
+    return 1;
+  }
+  try {
+    await herdrPaneRun(runner, paneId, opts.command, env);
+  } catch (e) {
+    const receipt = `COMMAND_UNCONFIRMED ${paneId} ${opts.command} ${e instanceof Error ? e.message : String(e)}`;
+    out(receipt);
+    appendCommandReceipt(env, paneId, opts.command, receipt);
+    return 1;
+  }
+  const rawTimeout = opts.timeoutSec ?? Number(env.LANE_SEND_TIMEOUT ?? 60);
+  const timeoutSec = Number.isFinite(rawTimeout) ? Math.max(0, rawTimeout) : 60;
+  const pollIntervalMs = opts.pollIntervalMs ?? 2000;
+  const deadlineMs = Date.now() + Math.max(0, timeoutSec) * 1000;
+  let lastReason = "footer did not show the command effect";
+  let lastFooter = "";
+  for (;;) {
+    const screen = await herdrPaneRead(runner, paneId, env);
+    lastFooter = extractCommandFooter(screen, adapter.name);
+    const check = verifyCommandFooter(command, lastFooter);
+    if (check.ok) {
+      const receipt = `COMMAND_OK ${paneId} ${opts.command} ${check.fragment}`;
+      out(receipt);
+      appendCommandReceipt(env, paneId, opts.command, receipt);
+      return 0;
+    }
+    lastReason = check.reason;
+    if (Date.now() >= deadlineMs) break;
+    await sleep(pollIntervalMs);
+  }
+  const snippet = footerFragment(primaryFooterLine(lastFooter));
+  const receipt = `COMMAND_UNCONFIRMED ${paneId} ${opts.command} ${lastReason}${snippet ? ` (footer: ${snippet})` : ""}`;
+  out(receipt);
+  appendCommandReceipt(env, paneId, opts.command, receipt);
+  return 1;
 }

@@ -21,6 +21,7 @@ bin/
 src/
   ops/launch.ts         # 선택적 brief-gate, 원격 SSH/WSL 전달, dori launch/adopt, 준비 확인
   ops/send.ts           # 입력창 사전 점검, 마커 전송 + Enter 1회 재시도, 어댑터 전달 확인, --stop
+  ops/send-command.ts   # --command 허용목록 검사, 푸터 효과 확인, lane-send.log 영수증 기록
   ops/instruction.sh    # GAP/CONFLICT/OWNER 기록, 브리프 추가 단계, 질문 답변 정책
   ops/close.ts          # 공식 `dori close` 호출
   ops/status.ts         # 공식 dori 레지스트리와 Done 실측 (읽기 전용)
@@ -124,6 +125,9 @@ lane-control send --check --harness codex ~/.codex/sessions "[lane-send-...]" sc
 
 # 실행 중 turn 중단 (Escape 전송 후 working 이탈 확인)
 lane-control send --stop w5Q:p12
+
+# 슬래시 명령을 래핑 없이 원문 전달하고 푸터에서 효과 확인
+lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"
 ```
 
 작업 중인 `agy` 화면에 `Press up to edit queued messages`가 보이고 전송 마커가 transcript에 없으면 `send`가 `alt+m`을 한 번 보낸 뒤 다시 전달을 확인합니다. `--verify`와 `--check`는 키를 보내지 않습니다.
@@ -143,6 +147,14 @@ lane-control send --stop w5Q:p12
 전달합니다. 번호가 없으면 전체 본문을 코멘트로 제출합니다. 질문 모달에는 일반 지시용
 마커를 붙이지 않으며, 해당 질문의 완료 기록으로 성공을 확인합니다.
 여러 질문에 대한 번호 답변과 범위를 벗어난 번호는 입력 전에 거절합니다.
+
+`--command`는 허용 목록에 정확히 맞는 단일 행 슬래시 명령만 pane을 건드리기 전에 허용합니다.
+허용 형식은 `/model <provider/model>`, `/account <provider> pin <name>`, `/fast on|off`뿐입니다.
+명령은 지시 마커 없이 `herdr pane run`(HERDR_GATED=1)으로 그대로 전달하고, 화면 푸터에서 효과를 확인합니다.
+`/model`은 새 모델, `/account ... pin`은 `@<name>`, `/fast on`은 `⚡`, `/fast off`는 `⚡` 없음을 봅니다.
+`--timeout`(기본 60초) 안에 확인되면 `COMMAND_OK <pane> <command> <관찰된 푸터 조각>`과 exit 0,
+아니면 `COMMAND_UNCONFIRMED ...`와 non-zero로 끝납니다. 전달한 명령과 영수증은
+`~/.local/state/lane-send.log`에 `<시각> <pane> command` 헤더, 명령, 영수증 세 줄로 기록됩니다.
 
 정책 파일의 첫 세 줄은 `GAP: <목표와의 차이>`, `CONFLICT: <none 또는 대체 내용>`,
 `OWNER: Sol|Luna|lead`입니다. 헤더는 `~/.local/state/lane-send.log`에 남깁니다.

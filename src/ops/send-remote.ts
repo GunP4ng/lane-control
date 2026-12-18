@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { checkRemoteHealth, runRemoteBash, shellQuote } from "../exec.ts";
 import type { Runner } from "../types.ts";
-import type { SendLiveOptions, SendStopOptions } from "./send-options.ts";
+import type { SendCommandOptions, SendLiveOptions, SendStopOptions } from "./send-options.ts";
 
 export async function runRemoteSend(
-  opts: SendStopOptions | SendLiveOptions,
+  opts: SendStopOptions | SendLiveOptions | SendCommandOptions,
   env: Readonly<Record<string, string | undefined>>,
   runner: Runner,
   out: (line: string) => void,
@@ -27,11 +27,16 @@ export async function runRemoteSend(
     'export PATH="${NODE_BIN:+$NODE_BIN:}$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1 LANE_HOST=local',
   ];
   const remoteArgs = ["send"];
-  if (opts.mode !== "stop" && opts.waitDeliverySec !== undefined) {
+  if (opts.mode !== "stop" && opts.mode !== "command" && opts.waitDeliverySec !== undefined) {
     remoteArgs.push("--wait-delivery", String(opts.waitDeliverySec));
   }
   if (opts.mode === "stop") {
     remoteArgs.push("--stop", opts.pane);
+  } else if (opts.mode === "command") {
+    remoteArgs.push("--command");
+    if (opts.harness) remoteArgs.push("--harness", opts.harness);
+    if (opts.timeoutSec !== undefined) remoteArgs.push("--timeout", String(opts.timeoutSec));
+    remoteArgs.push(opts.pane, opts.command);
   } else if (opts.mode === "verify") {
     remoteArgs.push("--verify");
     if (opts.harness) remoteArgs.push("--harness", opts.harness);
