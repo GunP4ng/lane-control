@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homeDir } from "../config.ts";
 
@@ -115,6 +115,11 @@ export function acquireRecoveryLock(lockPath: string): (() => void) | null {
       return () => rmSync(lockPath, { recursive: true, force: true });
     } catch (error) {
       if (errnoCode(error) !== "EEXIST") throw error;
+      // The previous shell recovery left a plain flock file at the same path; it never holds a pid.
+      if (!lstatSync(lockPath).isDirectory()) {
+        rmSync(lockPath, { force: true });
+        continue;
+      }
       const pid = readLockPid(lockPath);
       if (pid === null || isProcessAlive(pid)) return null;
       rmSync(lockPath, { recursive: true, force: true });
