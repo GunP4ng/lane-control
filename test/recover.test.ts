@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { omoSessionDirForCwd } from "../src/adapters/omo.ts";
 import { shellQuote } from "../src/exec.ts";
 import { runRecover, type RecoverOptions } from "../src/ops/recover.ts";
+import { acquireRecoveryLock } from "../src/ops/recover-store.ts";
 import { CONTINUATION_MESSAGE } from "../src/ops/recover-screen.ts";
 import type { Runner } from "../src/types.ts";
 
@@ -850,5 +851,26 @@ describe("lane-control recover CLI", () => {
       `cd ${shellQuote(cwd)} && ${shellQuote(join(home, ".bun/bin/omo"))} --session ${shellQuote(session)}`,
     ]);
     expect(herdrCalls).toContainEqual(["pane", "send-keys", "w1:p1", "enter"]);
+  });
+});
+
+describe("recovery lock", () => {
+  test("replaces a legacy plain lock file left by the shell recovery", () => {
+    const dir = makeTempDir();
+    const lockPath = join(dir, "recovery-boot.lock");
+    writeFileSync(lockPath, "");
+    const release = acquireRecoveryLock(lockPath);
+    expect(release).not.toBeNull();
+    expect(readFileSync(join(lockPath, "pid"), "utf8").trim()).toBe(String(process.pid));
+    release?.();
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  test("still refuses a lock directory held by a live process", () => {
+    const dir = makeTempDir();
+    const lockPath = join(dir, "recovery-boot.lock");
+    mkdirSync(lockPath);
+    writeFileSync(join(lockPath, "pid"), `${process.pid}\n`);
+    expect(acquireRecoveryLock(lockPath)).toBeNull();
   });
 });
