@@ -155,13 +155,26 @@ export async function herdrPaneGet(
   };
 }
 
+export interface HerdrPaneReadOptions {
+  readonly source?: "visible" | "recent" | "recent-unwrapped" | "detection";
+  readonly lines?: number;
+  readonly format?: "text" | "ansi";
+}
+
 export async function herdrPaneRead(
   runner: Runner,
   paneId: string,
   env: Readonly<Record<string, string | undefined>>,
+  opts: HerdrPaneReadOptions = {},
 ): Promise<string> {
+  const argv = [
+    "herdr", "pane", "read", paneId,
+    "--source", opts.source ?? "visible",
+    "--format", opts.format ?? "text",
+  ];
+  if (opts.lines !== undefined) argv.push("--lines", String(opts.lines));
   const res = await runner(
-    ["herdr", "pane", "read", paneId, "--source", "visible", "--format", "text"],
+    argv,
     { env, timeoutMs: 15_000 },
   );
   if (res.code !== 0) {
