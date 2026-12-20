@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { homeDir } from "./config.ts";
 import { defaultRunner } from "./exec.ts";
+import { reconcilePendingInstructions } from "./ops/pending-instructions.ts";
 import type { Runner } from "./types.ts";
 
 type Lane = {
@@ -98,11 +99,19 @@ export async function statusLines(
   all = false,
 ): Promise<readonly string[]> {
   const dori = await loadDori(env);
-  const selected = key !== undefined ? [await dori.lanes.read(key)]
-    : (await dori.lanes.list()).filter((lane) => all || dori.statusOf(lane) !== "closed");
+  const registered = key !== undefined ? [await dori.lanes.read(key)] : await dori.lanes.list();
+  const present = registered.filter((lane): lane is Lane => lane !== null);
+  if (key !== undefined && present.length === 0) throw new DoriError(`no registered lane "${key}"`);
+  const selected = key !== undefined ? present
+    : present.filter((lane) => all || dori.statusOf(lane) !== "closed");
+  const pendingCounts = new Map<string, number>();
+  for (const lane of present) {
+    const summary = await reconcilePendingInstructions(lane.key, env);
+    pendingCounts.set(lane.key, summary.pending);
+  }
   const lines: string[] = [];
   for (const lane of selected) {
-    if (!lane) throw new DoriError(`no registered lane "${key}"`);
+    const pending = pendingCounts.get(lane.key) ?? 0;
     let checks;
     try {
       checks = await dori.checkDone(lane.done, async (argv, opts) => {
@@ -111,11 +120,11 @@ export async function statusLines(
       }, { cwd: lane.cwd ?? dori.settings.defaultCwd, home: dori.home });
     } catch (error) {
       // One lane whose check cannot run (vanished cwd, malformed signal) must not hide every other lane.
-      lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=error\t` +
+      lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=error\tpending=${pending}\t` +
         JSON.stringify(error instanceof Error ? error.message : String(error)));
       continue;
     }
-    lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=${checks.every((c) => c.ok) ? "live" : "missing"}\t` +
+    lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=${checks.every((c) => c.ok) ? "live" : "missing"}\tpending=${pending}\t` +
       JSON.stringify(checks));
   }
   return lines;

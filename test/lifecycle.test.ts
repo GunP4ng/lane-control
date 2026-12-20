@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { omoSessionDirForCwd } from "../src/adapters/omo.ts";
+import { recordQueuedInstruction } from "../src/ops/pending-instructions.ts";
 
 const roots: string[] = [];
 const repo = resolve(import.meta.dir, "..");
@@ -33,6 +35,11 @@ function fixture() {
     return path;
   };
   return { root, state, config, env, lane };
+}
+
+function attachPane(recordPath: string, pane: string): void {
+  const record = JSON.parse(readFileSync(recordPath, "utf8")) as Record<string, unknown>;
+  writeFileSync(recordPath, JSON.stringify({ ...record, pane, sessionRef: { runtime: "herdr", id: pane } }));
 }
 
 async function cli(args: readonly string[], env: Record<string, string | undefined>) {
@@ -162,6 +169,97 @@ test("status honors a home-expanded configured registry when no state override i
   const res = await cli(["status", "configured"], { ...f.env, DORI_STATE_DIR: undefined });
   expect(res.code).toBe(0);
   expect(res.stdout).toContain("configured\tdori=paused\tdone=live");
+});
+
+test("status reconciles a delivered queued instruction and reports it", async () => {
+  const f = fixture();
+  const target = join(f.root, "live.json");
+  writeFileSync(target, '{"done":true}');
+  const record = f.lane("queued-delivered", `file ${target} json:.done=true`, "working");
+  attachPane(record, "w1:p1");
+  const marker = "[status-delivered]";
+  recordQueuedInstruction({
+    pane: { paneId: "w1:p1", cwd: f.root },
+    paneId: "w1:p1",
+    marker,
+    queuedAt: new Date().toISOString(),
+    instructionFile: join(f.root, "instruction.md"),
+    harness: "omo",
+    env: f.env,
+  });
+  const sessionDir = omoSessionDirForCwd(f.root, f.env);
+  mkdirSync(sessionDir, { recursive: true });
+  writeFileSync(
+    join(sessionDir, "current.jsonl"),
+    JSON.stringify({ type: "message", message: { role: "user", content: `${marker}\nwork` } }) + "\n",
+  );
+
+  const res = await cli(["status", "queued-delivered"], f.env);
+  expect(res.code).toBe(0);
+  expect(res.stdout).toContain("queued-delivered\tdori=working\tdone=live\tpending=0\t");
+  const reports = readFileSync(join(f.state, "lanes", "queued-delivered", "reports.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(reports.filter((line) => line.kind === "instruction_delivered")).toHaveLength(1);
+  expect(String(reports[0]?.text)).toContain(marker);
+});
+
+test("status reports an undelivered queued instruction once when a done lane has no delivery", async () => {
+  const f = fixture();
+  const target = join(f.root, "live.json");
+  writeFileSync(target, '{"done":true}');
+  const record = f.lane("queued-lost", `file ${target} json:.done=true`, "done-claimed");
+  attachPane(record, "w1:p1");
+  const marker = "[status-lost]";
+  recordQueuedInstruction({
+    pane: { paneId: "w1:p1", cwd: f.root },
+    paneId: "w1:p1",
+    marker,
+    queuedAt: new Date().toISOString(),
+    instructionFile: join(f.root, "instruction.md"),
+    harness: "omo",
+    env: f.env,
+  });
+
+  const first = await cli(["status", "queued-lost"], f.env);
+  expect(first.code).toBe(0);
+  expect(first.stdout).toContain("queued-lost\tdori=done-claimed\tdone=live\tpending=1\t");
+  await cli(["status", "queued-lost"], f.env);
+  const reports = readFileSync(join(f.state, "lanes", "queued-lost", "reports.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const lost = reports.filter((line) => line.kind === "instruction_lost_on_done");
+  expect(lost).toHaveLength(1);
+  expect(String(lost[0]?.text)).toContain(marker);
+});
+
+test("close refuses pending queued instructions and --force delegates to official dori close", async () => {
+  const f = fixture();
+  const target = join(f.root, "done.json");
+  writeFileSync(target, '{"done":true}');
+  const record = f.lane("guarded", `file ${target} json:.done=true`, "working");
+  attachPane(record, "w1:p1");
+  recordQueuedInstruction({
+    pane: { paneId: "w1:p1", cwd: f.root },
+    paneId: "w1:p1",
+    marker: "[close-guard]",
+    queuedAt: new Date().toISOString(),
+    instructionFile: join(f.root, "instruction.md"),
+    harness: "omo",
+    env: f.env,
+  });
+
+  const blocked = await cli(["close", "guarded"], f.env);
+  expect(blocked.code).toBe(2);
+  expect(blocked.stdout).toContain("LANE_CLOSE_BLOCKED pending_instructions=1");
+  expect(JSON.parse(readFileSync(record, "utf8")).status).toBe("working");
+
+  const forced = await cli(["close", "guarded", "--force"], f.env);
+  expect(forced.code).toBe(0);
+  expect(forced.stdout).toContain("CLOSED guarded");
+  expect(JSON.parse(readFileSync(record, "utf8")).status).toBe("closed");
 });
 
 test("status refuses an unknown key and stopped requires a nonempty reason", async () => {
