@@ -23,8 +23,9 @@ src/
   ops/send.ts           # 입력창 사전 점검, 마커 전송 + Enter 1회 재시도, 어댑터 전달 확인, --stop
   ops/send-command.ts   # --command 허용목록 검사, 푸터 효과 확인, lane-send.log 영수증 기록
   ops/instruction.sh    # GAP/CONFLICT/OWNER 기록, 브리프 추가 단계, 질문 답변 정책
-  ops/close.ts          # 공식 `dori close` 호출
-  ops/status.ts         # 공식 dori 레지스트리와 Done 실측 (읽기 전용)
+  ops/close.ts          # 공식 `dori close` 호출, 미전달 대기 지시 보호
+  ops/status.ts         # 공식 dori 레지스트리와 Done 실측, pending 지시 재확인
+  ops/pending-instructions.ts # QUEUED 지시 기록과 전달/유실 보고
   dori.ts               # 설치된 공식 dori 모듈 연동
   adapters/
     omo.ts              # omo 어댑터
@@ -139,6 +140,11 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 `--wait-delivery N`은 큐를 처음 확인한 뒤 최대 N초 동안 기록 도착을 기다리며,
 기간이 지나도 미확인이면 `QUEUED`/3을 유지합니다. 일반 전달 실패는 `FAIL`/1입니다.
 
+`LANE_SEND_QUEUED`로 끝난 지시는 `<stateDir>/lanes/<key>/pending-instructions.json`에
+마커, 접수 시각, 지시 파일 경로와 함께 `pending`으로 기록됩니다. 이후 같은 lane 세션 기록에서
+마커가 사용자 메시지로 확인되면(`send --verify` 또는 `lane-status`) 기록이 `delivered`로 바뀌고
+`reports.jsonl`에 `kind=instruction_delivered` 보고가 남아 기존 보고 감시가 리드에게 보여 줍니다.
+
 `--answer`는 omo 세션의 미완료 `request_user_input`/`ask_user_question`과 완료 이벤트를
 읽습니다. 세션 기록을 찾을 수 없을 때는 상태줄의 `waiting_human · question`,
 현재 `Ask user · 29m` 창, 구형 `Question pending`을 보조 신호로 사용합니다.
@@ -175,19 +181,32 @@ lane-status my-codex
 # 공식 `dori close`를 그대로 호출해 Done 신호가 live일 때만 닫음
 lane-close my-codex --note "smoke verified"
 
+# 미전달 대기 지시가 있어도 공식 dori close로 진행 (Done 신호 검증은 유지)
+lane-close my-codex --force
+
 # 소유자가 중단한 lane: 등록된 정확한 Done 파일에 stopped 결과를 쓰고 닫음
 lane-close my-codex --stopped "소유자 지시로 중단"
 ```
 
-`lane-status`는 lane마다 `key`, `dori=<상태>`, `done=live|missing`,
+`lane-status`는 lane마다 `key`, `dori=<상태>`, `done=live|missing`, `pending=<수>`,
 각 신호의 실측 근거(JSON)를 탭으로 구분해 한 줄씩 냅니다. `done-claimed`는
 완료 주장이고 `live`는 지금 모든 Done 신호가 맞는다는 뜻입니다.
 `working`, `paused`, `done-claimed`, `closed` 등은 화면이 아닌 dori 레지스트리에서
 읽습니다. 화면의 `agent_status=done`은 완료 판정에 사용하지 않습니다.
 신호가 불충족이면 `missing`으로 표시하며 조회 자체는 exit 0입니다.
 등록되지 않은 key, 조회 오류는 exit 2, 원격 WSL 상태 불량은 exit 4입니다.
-조회는 레지스트리나 Done 파일을 변경하지 않으며, 등록된 `command` 신호는
-공식 dori 검사기가 실행하므로 읽기 전용 검사 명령을 등록해야 합니다.
+조회는 레지스트리나 Done 파일을 변경하지 않지만, pending 지시가 있으면 세션 기록으로
+전달을 재확인해 pending 파일을 갱신하고 `reports.jsonl`에 `instruction_delivered` 또는
+완료/종료된 lane의 미전달 지시에 대한 `instruction_lost_on_done` 보고를 남깁니다.
+등록된 `command` 신호는 공식 dori 검사기가 실행하므로 읽기 전용 검사 명령을 등록해야 합니다.
+
+`lane-close`는 공식 `dori close`를 호출하기 전에 pending 지시를 먼저 재확인합니다.
+전달되지 않은 대기 지시가 남아 있으면 `LANE_CLOSE_BLOCKED pending_instructions=N`을 출력하고
+exit 2로 거부하며, `--force`를 준 경우에만 공식 `dori close`로 진행합니다.
+`--force`는 pending 보호만 건너뛰며 Done 신호 검증은 공식 dori가 그대로 수행합니다.
+공식 `dori watch`의 자동 종료(`done-claimed` 뒤 `closeAfterMin` 경과 시 종료)는 lane-control
+밖에서 일어나 막을 수 없으므로, `lane-status`가 그런 완료/종료 lane의 미전달 지시를 감지하면
+위 `instruction_lost_on_done` 보고를 남깁니다.
 
 `--stopped`는 단일 `file <경로> json:.done=true` 형식만 허용합니다.
 경로는 절대 경로 또는 `~/`여야 하며, 공백이 있으면 Done 신호 안에서 JSON 문자열로

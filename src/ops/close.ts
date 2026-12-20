@@ -8,6 +8,7 @@ import {
 } from "../exec.ts";
 import type { Runner } from "../types.ts";
 import { markStopped } from "../dori.ts";
+import { reconcilePendingInstructions } from "./pending-instructions.ts";
 
 export interface CloseOptions {
   readonly key: string;
@@ -15,6 +16,7 @@ export interface CloseOptions {
   readonly note?: string;
   readonly lesson?: string;
   readonly evidence?: string;
+  readonly force?: boolean;
   readonly host?: string;
   readonly runner?: Runner;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -36,7 +38,7 @@ export async function runClose(opts: CloseOptions): Promise<number> {
   const err = opts.err ?? ((line: string) => console.error(line));
 
   if (!opts.key || !opts.key.trim()) {
-    err("usage: lane-close <key> [--note TEXT] [--lesson TEXT] [--evidence PATH]");
+    err("usage: lane-close <key> [--note TEXT] [--lesson TEXT] [--evidence PATH] [--force]");
     return 2;
   }
 
@@ -58,8 +60,10 @@ export async function runClose(opts: CloseOptions): Promise<number> {
       out(`CLOSE_REFUSED ${opts.key} (desktop WSL unhealthy)`);
       return 4;
     }
-    const remoteArgv = opts.stopped === undefined ? argv : [
-      env.LANE_REMOTE_BIN || "lane-control", "close", opts.key, "--stopped", opts.stopped,
+    const remoteArgv = [
+      env.LANE_REMOTE_BIN || "lane-control", "close", opts.key,
+      ...(opts.stopped === undefined ? [] : ["--stopped", opts.stopped]),
+      ...(opts.force ? ["--force"] : []),
       ...argv.slice(3),
     ];
     const script = [
@@ -71,6 +75,12 @@ export async function runClose(opts: CloseOptions): Promise<number> {
     if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
     if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
     return res.code;
+  }
+
+  const pending = await reconcilePendingInstructions(opts.key, env);
+  if (pending.pending > 0 && !opts.force) {
+    out(`LANE_CLOSE_BLOCKED pending_instructions=${pending.pending}`);
+    return 2;
   }
 
   if (opts.stopped !== undefined) {

@@ -23,7 +23,7 @@ Usage:
   lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"
     --wait-delivery N    Wait up to N seconds for an accepted queue item; never resend
 
-  lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--host local|laptop|desktop]
+  lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--force] [--host local|laptop|desktop]
   lane-control status [key] [--all] [--host local|laptop|desktop]
 `;
 

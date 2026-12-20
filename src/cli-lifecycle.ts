@@ -8,6 +8,7 @@ export async function runLifecycleCli(command: "close" | "status", args: readonl
   let stopped: string | undefined;
   let host: string | undefined;
   let all = false;
+  let force = false;
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -29,6 +30,8 @@ export async function runLifecycleCli(command: "close" | "status", args: readonl
       }
     } else if (command === "status" && arg === "--all") {
       all = true;
+    } else if (command === "close" && arg === "--force") {
+      force = true;
     } else if (arg.startsWith("--")) {
       throw new Error(`unknown option: ${arg}`);
     } else {
@@ -41,7 +44,7 @@ export async function runLifecycleCli(command: "close" | "status", args: readonl
   }
   const key = positionals[0];
   if (positionals.length !== 1 || !key) {
-    throw new Error("usage: lane-close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH]");
+    throw new Error("usage: lane-close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--force]");
   }
-  return runClose({ key, note, lesson, evidence, stopped, host });
+  return runClose({ key, note, lesson, evidence, stopped, force, host });
 }
