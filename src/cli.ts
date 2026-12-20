@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { runLifecycleCli } from "./cli-lifecycle.ts";
 import { runLaunch } from "./ops/launch.ts";
+import { runRecoverCli } from "./ops/recover.ts";
 import { runSend } from "./ops/send.ts";
 import type { HarnessName } from "./types.ts";
 
@@ -25,6 +26,8 @@ Usage:
 
   lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--force] [--host local|laptop|desktop]
   lane-control status [key] [--all] [--host local|laptop|desktop]
+  lane-control recover [--state-dir DIR] [--boot-id ID]
+    Resume working herdr lanes after a host restart and verify prompt submission / turn start
 `;
 
 function parseHarness(value: string | undefined): HarnessName {
@@ -46,6 +49,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   try {
+    if (subcommand === "recover") {
+      return await runRecoverCli(rest);
+    }
+
     if (subcommand === "launch") {
       let briefGateCmd: string | undefined;
       let noBriefGate = false;

@@ -13,7 +13,7 @@
 
 ```text
 bin/
-  lane-control          # 통합 진입점 (launch | send | status | close)
+  lane-control          # 통합 진입점 (launch | send | status | close | recover)
   lane-launch           # launch 래퍼
   lane-send             # send 래퍼
   lane-close            # close 래퍼
@@ -25,6 +25,12 @@ src/
   ops/instruction.sh    # GAP/CONFLICT/OWNER 기록, 브리프 추가 단계, 질문 답변 정책
   ops/close.ts          # 공식 `dori close` 호출, 미전달 대기 지시 보호
   ops/status.ts         # 공식 dori 레지스트리와 Done 실측, pending 지시 재확인
+  ops/recover.ts        # 재시작 뒤 working herdr lane 복구 오케스트레이션
+  ops/recover-session.ts # pane 점유 확인, 세션 대조, omo --session 재기동 명령
+  ops/recover-lane.ts   # 재개 제출·턴 시작 확인, active idle 이어가기, 권한 창 처리
+  ops/recover-screen.ts # 재개/권한/턴 시작 화면 판정
+  ops/recover-store.ts  # 부팅별 실패 횟수, 락, 완료 표시, 로그
+  ops/recover-report.ts # dori report 호출과 리드 pane 알림
   ops/pending-instructions.ts # QUEUED 지시 기록과 전달/유실 보고
   dori.ts               # 설치된 공식 dori 모듈 연동
   adapters/
@@ -218,6 +224,48 @@ exit 2로 거부하며, `--force`를 준 경우에만 공식 `dori close`로 진
 `LANE_HOST=desktop`에서는 `LANE_REMOTE_BIN`(기본 `lane-control`)을 통해
 대상 호스트의 레지스트리와 파일을 사용합니다. 대상에도 새 버전이 필요합니다.
 
+### 4) WSL/호스트 재시작 뒤 lane 복구 (`recover`)
+
+```bash
+lane-control recover [--state-dir DIR] [--boot-id ID]
+```
+
+`--state-dir`는 기본 `$DORI_STATE_DIR` 또는 `~/.dori/state`를 쓰고, `--boot-id`는 기본
+`/proc/sys/kernel/random/boot_id`를 씁니다. 같은 부팅에서 중복 실행되면
+`RECOVERY_IN_PROGRESS`로 끝나며, 그 부팅의 복구가 실패 없이 끝났으면
+`ALREADY_RECOVERED <boot>`를 출력합니다.
+
+등록된 `working` herdr lane마다 pane의 `process-info`가 셸만 포그라운드에 있는지 확인하고,
+세션 JSONL의 헤더 `cwd`·UUID와 첫 사용자 메시지의 `You are the <key> lane` 표식을 대조한 뒤
+`cd <cwd> && ~/.bun/bin/omo --session <id>`로 다시 띄웁니다. pane이 다른 프로그램을 실행 중이면
+입력하지 않고 `SKIP ... occupied`로 남깁니다.
+
+재개는 다음을 확인합니다.
+
+- `Resume <status> goal?` 선택 창은 Enter로 `Resume goal`을 고른 뒤 입력창이 비었는지와 턴이
+  시작됐는지(`Working`/`Running` 표시 또는 `agent_status=working`)를 확인합니다.
+- `Goal paused`/`Goal blocked` 화면은 `/goal resume`을 보낸 뒤 같은 방식으로 확인합니다. 입력창에
+  글자가 남아 있으면 Enter를 다시 보내고, 그래도 남으면 `ctrl+u`로 입력창을 비운 뒤 `/goal resume`을
+  다시 넣습니다(총 3회 시도 후 `FAILED reason=prompt_not_cleared`).
+- goal 파일이 `active`인데 pane이 `idle`/`blocked`이고 턴이 없으면 `send`의 전달 확인 경로로
+  `WSL 재시작 뒤 복구: 멈추기 전 단계부터 이어서 한다`를 보내 세션 기록 수신과 `Working`/`Running`
+  또는 `agent_status=working`을 확인합니다.
+- 화면에 `Permission required` 질문 창이 보이면 자동으로 허용하지 않고
+  `FAILED reason=permission_prompt`로 남깁니다.
+- 같은 부팅 ID에서 lane의 실패 횟수를 기록하고 3회 실패하면 다음 호출부터
+  `SKIP ... reason=failure-limit`로 멈춥니다. 새 부팅 ID에서는 다시 시도합니다.
+
+결과는 공식 `dori` CLI의 `report`로 `milestone`(`AGENT_RESUMED ...`) 또는 `blocker`
+(`FAILED reason=...`)를 남기고, 설정된 `leadPane`이 `idle`/`working`/`done`이면
+`herdr agent prompt`로 알립니다. 실패가 하나도 없을 때만 `<stateDir>/recovery-<boot>.done`을 쓰며,
+실행 로그는 `<stateDir>/recovery-<timestamp>-<pid>.log`에 남습니다.
+
+`hkeep.sh`에서 기존 복구 스크립트 대신 부르는 한 줄 예시:
+
+```bash
+if ! lane-control recover 8>&- >> "$log" 2>&1; then
+```
+
 개발 검증: `bun test --timeout 30000`. `test/lifecycle.test.ts`는 설치된 공식
 dori 모듈/CLI와 격리된 레지스트리를 사용하며 실제 운영 lane은 닫지 않습니다.
 
@@ -247,7 +295,7 @@ dori 모듈/CLI와 격리된 레지스트리를 사용하며 실제 운영 lane�
 ## 하지 않는 것
 
 - **자동 로그인·계정 전환**: 하네스가 로그인을 요구하면 `STARTUP_BLOCKED`(exit 3)로 멈춥니다.
-- **임의의 신뢰 창 승인**: 신뢰 창은 화면에 보이는 경로 하나가 `cwd`와 정확히 같고 `Yes`가 선택돼 있을 때만 Enter를 한 번 보냅니다. `agy`·`codex`는 시작할 때 위의 전체 권한 옵션을 항상 사용하며, 별도로 나타나는 다른 질문에는 대신 답하지 않고 exit 3으로 멈춥니다.
+- **임의의 신뢰 창 승인**: 신뢰 창은 화면에 보이는 경로 하나가 `cwd`와 정확히 같고 `Yes`가 선택돼 있을 때만 Enter를 한 번 보냅니다. `agy`·`codex`는 시작할 때 위의 전체 권한 옵션을 항상 사용하며, 별도로 나타나는 다른 질문에는 대신 답하지 않고 exit 3으로 멈춥니다. `recover`도 `Permission required` 질문 창을 자동 허용하지 않습니다.
 - **`herdr` 밖의 터미널**: `w<id>:p<id>` 형식의 `herdr` pane만 다룹니다.
 - **lane 장부**: 등록·완료 판정·닫기는 공식 `dori`에 맡기고 따로 구현하지 않습니다.
 
