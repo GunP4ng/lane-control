@@ -12,8 +12,9 @@ import {
   isRemoteDesktop,
   normalizePaneId,
 } from "../exec.ts";
-import type { Runner } from "../types.ts";
+import type { PaneInfo, Runner } from "../types.ts";
 import { runAnswer } from "./answer.ts";
+import { markInstructionDelivered, recordQueuedInstruction } from "./pending-instructions.ts";
 import {
   appendCommandReceipt,
   extractCommandFooter,
@@ -185,6 +186,30 @@ export async function runSend(opts: SendOptions): Promise<number> {
   }
   const marker = opts.marker ?? makeMarker();
   out(`MARKER ${marker}`);
+  const instructionFile = opts.mode === "send" ? opts.instructionFile ?? null : null;
+  const recordQueued = (recordPane: PaneInfo) => {
+    try {
+      recordQueuedInstruction({
+        pane: recordPane,
+        paneId,
+        marker,
+        queuedAt: new Date().toISOString(),
+        instructionFile,
+        harness: adapter.name,
+        env,
+      });
+    } catch (error) {
+      err(`LANE_SEND_WARN could not record queued instruction: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const reportDelivered = (logPath: string | null) => {
+    if (!logPath) return;
+    try {
+      markInstructionDelivered({ paneId, marker, logPath, env });
+    } catch (error) {
+      err(`LANE_SEND_WARN could not record queued delivery: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 
   const timeoutSec = opts.timeoutSec ?? Number(env.LANE_SEND_TIMEOUT ?? 60);
   const pollIntervalMs = opts.pollIntervalMs ?? 2000;
@@ -228,11 +253,13 @@ export async function runSend(opts: SendOptions): Promise<number> {
       env,
     });
     if (firstCheck.ok) {
+      reportDelivered(firstCheck.logPath);
       out("LANE_SEND_OK");
       return 0;
     }
     if (firstCheck.queued) {
       if (!opts.waitDeliverySec) {
+        recordQueued(afterEnterPane);
         out("LANE_SEND_QUEUED accepted; do not resend");
         return 3;
       }
@@ -257,12 +284,14 @@ export async function runSend(opts: SendOptions): Promise<number> {
       env,
     });
     if (verdict.ok) {
+      reportDelivered(verdict.logPath);
       out("LANE_SEND_OK");
       return 0;
     }
     if (verdict.queued) {
       sawQueued = true;
       if (!opts.waitDeliverySec) {
+        recordQueued(currentPane);
         out("LANE_SEND_QUEUED accepted; do not resend");
         return 3;
       }
@@ -280,6 +309,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
     await sleep(pollIntervalMs);
   }
 
+  if (sawQueued) recordQueued(pane);
   out(sawQueued ? "LANE_SEND_QUEUED delivery not yet confirmed; do not resend" : `LANE_SEND_FAIL ${lastReason}`);
   return sawQueued ? 3 : 1;
 }
