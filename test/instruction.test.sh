@@ -91,6 +91,14 @@ python3 - "$brief" "$scratch/original" <<'PY'
 import sys
 assert open(sys.argv[1], 'rb').read().startswith(open(sys.argv[2], 'rb').read())
 PY
+cp "$brief" "$scratch/before-duplicate"
+bash "$sender" w1:p1 "$msg" > "$scratch/out"
+grep -qx LANE_SEND_OK "$scratch/out"
+cmp "$brief" "$scratch/before-duplicate"
+grep -Fq "$brief의 추가 단계 4" "$scratch/body"
+[[ $(grep -c '^## 추가 단계 ' "$brief") = 4 ]]
+[[ $(grep -cE '^[^ ]+ w1:p1$' "$HOME/.local/state/lane-send.log") = 5 ]]
+echo 'PASS duplicate amendment reuses the last step number without modifying the brief'
 cp "$brief" "$scratch/before-answer"
 echo 'PASS four literal amendments, brief/step notifications, policy audit log and temporary body cleanup'
 bash "$sender" --answer w1:p1 "$msg" > "$scratch/out"
@@ -98,7 +106,7 @@ grep -qx LANE_SEND_OK "$scratch/out"
 tail -n +5 "$msg" > "$scratch/expected"
 cmp "$scratch/expected" "$scratch/body"
 cmp "$brief" "$scratch/before-answer"
-[[ $(grep -cE '^[^ ]+ w1:p1$' "$HOME/.local/state/lane-send.log") = 4 ]]
+[[ $(grep -cE '^[^ ]+ w1:p1$' "$HOME/.local/state/lane-send.log") = 5 ]]
 grep -qE '^[^ ]+ w1:p1 answer$' "$HOME/.local/state/lane-send.log"
 refuse '--answer requires' --answer --stop w1:p1
 echo 'PASS answer delegates question handling and sends directly without changing brief'
@@ -158,16 +166,35 @@ assert open(sys.argv[1], 'rb').read().startswith(open(sys.argv[2], 'rb').read())
 PY
 cp "$scratch/before-final-section" "$brief"
 echo 'PASS protected final-section bytes remain unchanged, with and without a final newline'
-python3 - "$sender" "$msg" "$brief" <<'PY'
-import re, subprocess, sys
-sender, msg, brief = sys.argv[1:]
-runs = [subprocess.Popen(['bash', sender, 'w1:p1', msg], stdout=subprocess.PIPE) for _ in range(2)]
+printf 'GAP: prove wrapper\nCONFLICT: none\nOWNER: lead\n\nstep 5\n' > "$scratch/msg5"
+bash "$sender" w1:p1 "$scratch/msg5" > "$scratch/out"
+grep -qx LANE_SEND_OK "$scratch/out"
+grep -Fq "$brief의 추가 단계 5" "$scratch/body"
+printf 'GAP: prove wrapper\nCONFLICT: none\nOWNER: lead\n\nstep 6\n' > "$scratch/msg6"
+cp "$brief" "$scratch/before-limit"
+rm -f "$scratch/args"
+rc=0
+bash "$sender" w1:p1 "$scratch/msg6" > "$scratch/out" 2>&1 || rc=$?
+[[ $rc = 1 && ! -e "$scratch/args" ]]
+grep -qx 'AMEND_REFUSED limit=5: launch a new lane for changed judgement criteria' "$scratch/out"
+cmp "$brief" "$scratch/before-limit"
+bash "$sender" --force-amend w1:p1 "$scratch/msg6" > "$scratch/out"
+grep -qx LANE_SEND_OK "$scratch/out"
+grep -Fq "$brief의 추가 단계 6" "$scratch/body"
+grep -q '^## 추가 단계 6 (' "$brief"
+echo 'PASS sixth amendment is refused at limit=5 unless --force-amend is given'
+cp "$scratch/original" "$brief"
+printf 'GAP: concurrent one\nCONFLICT: none\nOWNER: lead\n\nbody one\n' > "$scratch/cc1"
+printf 'GAP: concurrent two\nCONFLICT: none\nOWNER: lead\n\nbody two\n' > "$scratch/cc2"
+python3 - "$sender" "$scratch/cc1" "$scratch/cc2" "$brief" <<'PY'
+import pathlib, re, subprocess, sys
+sender, first, second, brief = sys.argv[1:]
+runs = [subprocess.Popen(['bash', sender, 'w1:p1', msg], stdout=subprocess.PIPE) for msg in (first, second)]
 for run in runs:
     output, _ = run.communicate()
     assert run.returncode == 0, output
-numbers = re.findall(
-    r'^## 추가 단계 ([0-9]+) \('.encode(), open(brief, 'rb').read(), re.M)
-assert numbers == [str(n).encode() for n in range(1, 7)], numbers
+numbers = re.findall(r'^## 추가 단계 ([0-9]+) \('.encode(), pathlib.Path(brief).read_bytes(), re.M)
+assert numbers == [b'1', b'2'], numbers
 PY
 echo 'PASS concurrent amendments allocate distinct sequential steps without losing bytes'
 for mode in check verify stop; do

@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { homeDir } from "./config.ts";
 import { defaultRunner } from "./exec.ts";
+import { inspectPaneState, paneMismatch } from "./ops/pane-state.ts";
 import { reconcilePendingInstructions } from "./ops/pending-instructions.ts";
 import type { Runner } from "./types.ts";
 
@@ -12,6 +13,8 @@ type Lane = {
   readonly cwd?: string;
   readonly status?: string;
   readonly closedAt?: string;
+  readonly pane?: string;
+  readonly sessionRef?: { readonly id?: string };
 };
 type Check = { readonly signal: string; readonly ok: boolean; readonly detail: string };
 type Registry = {
@@ -112,6 +115,11 @@ export async function statusLines(
   const lines: string[] = [];
   for (const lane of selected) {
     const pending = pendingCounts.get(lane.key) ?? 0;
+    const doriStatus = dori.statusOf(lane);
+    const paneId = lane.sessionRef?.id ?? lane.pane ?? "";
+    const paneState = await inspectPaneState(runner, paneId, env);
+    const mismatch = paneMismatch(doriStatus, paneState) ? "yes" : "no";
+    const prefix = `${lane.key}\tdori=${doriStatus}\tpane=${paneState}\tmismatch=${mismatch}`;
     let checks;
     try {
       checks = await dori.checkDone(lane.done, async (argv, opts) => {
@@ -120,11 +128,11 @@ export async function statusLines(
       }, { cwd: lane.cwd ?? dori.settings.defaultCwd, home: dori.home });
     } catch (error) {
       // One lane whose check cannot run (vanished cwd, malformed signal) must not hide every other lane.
-      lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=error\tpending=${pending}\t` +
+      lines.push(`${prefix}\tdone=error\tpending=${pending}\t` +
         JSON.stringify(error instanceof Error ? error.message : String(error)));
       continue;
     }
-    lines.push(`${lane.key}\tdori=${dori.statusOf(lane)}\tdone=${checks.every((c) => c.ok) ? "live" : "missing"}\tpending=${pending}\t` +
+    lines.push(`${prefix}\tdone=${checks.every((c) => c.ok) ? "live" : "missing"}\tpending=${pending}\t` +
       JSON.stringify(checks));
   }
   return lines;

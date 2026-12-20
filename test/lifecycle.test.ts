@@ -22,9 +22,39 @@ function fixture() {
   mkdirSync(join(state, "lanes"), { recursive: true });
   mkdirSync(join(root, ".local/bin"), { recursive: true });
   writeFileSync(config, JSON.stringify({ stateDir: state, defaultCwd: root }));
+  const paneStates = join(root, "pane-states.txt");
+  writeFileSync(paneStates, "");
+  const herdr = join(root, ".local/bin/herdr");
+  writeFileSync(herdr, `#!/usr/bin/env bash
+set -euo pipefail
+state() {
+  awk -F= -v p="$1" '$1 == p { print $2; exit }' "$FAKE_HERDR_STATES"
+}
+if [[ "\${1:-} \${2:-}" = "pane process-info" ]]; then
+  s=$(state "\${4:-}")
+  case "$s" in
+    shell) echo '{"result":{"process_info":{"shell_pid":1,"foreground_process_group_id":1,"foreground_processes":[{"pid":1}]}}}' ;;
+    working|idle|blocked|done) echo '{"result":{"process_info":{"shell_pid":1,"foreground_process_group_id":2,"foreground_processes":[{"pid":2}]}}}' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+if [[ "\${1:-} \${2:-}" = "pane get" ]]; then
+  s=$(state "\${3:-}")
+  case "$s" in
+    working|idle|blocked|done) printf '{"result":{"pane":{"pane_id":"%s","cwd":"%s","agent":"pi","agent_status":"%s"}}}\n' "\${3:-}" "$FAKE_HERDR_CWD" "$s" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+exit 1
+`);
+  chmodSync(herdr, 0o755);
   const env = {
     ...process.env, HOME: root, DORI_CONFIG: config, DORI_STATE_DIR: state,
     DORI_SCRIPTS_DIR: scripts, LANE_HOST: "local", LANE_IN_REMOTE: "",
+    PATH: `${join(root, ".local/bin")}:${process.env.PATH ?? ""}`,
+    FAKE_HERDR_STATES: paneStates, FAKE_HERDR_CWD: root,
   };
   const lane = (key: string, done: string, status = "working") => {
     const path = join(state, "lanes", `${key}.json`);
@@ -34,7 +64,7 @@ function fixture() {
     }));
     return path;
   };
-  return { root, state, config, env, lane };
+  return { root, state, config, env, lane, paneStates };
 }
 
 function attachPane(recordPath: string, pane: string): void {
@@ -121,14 +151,14 @@ test("status reports registry states and actual Done checks without writes or sc
   const before = [live, missing, paused, target].map((p) => readFileSync(p, "utf8"));
   const res = await cli(["status"], f.env);
   expect(res.code).toBe(0);
-  expect(res.stdout).toMatch(/^claimed\tdori=done-claimed\tdone=live\t/m);
-  expect(res.stdout).toMatch(/^busy\tdori=working\tdone=missing\t/m);
-  expect(res.stdout).toMatch(/^paused\tdori=paused\tdone=live\t/m);
+  expect(res.stdout).toMatch(/^claimed\tdori=done-claimed\tpane=missing\tmismatch=no\tdone=live\t/m);
+  expect(res.stdout).toMatch(/^busy\tdori=working\tpane=missing\tmismatch=yes\tdone=missing\t/m);
+  expect(res.stdout).toMatch(/^paused\tdori=paused\tpane=missing\tmismatch=yes\tdone=live\t/m);
   expect([live, missing, paused, target].map((p) => readFileSync(p, "utf8"))).toEqual(before);
   const one = await cli(["status", "busy"], f.env);
   expect(one.code).toBe(0);
   expect(one.stdout.trim().split("\n")).toHaveLength(1);
-  expect(one.stdout).toContain("busy\tdori=working\tdone=missing");
+  expect(one.stdout).toContain("busy\tdori=working\tpane=missing\tmismatch=yes\tdone=missing");
 });
 
 test("status lists every lane even when one lane's Done check cannot run", async () => {
@@ -141,8 +171,8 @@ test("status lists every lane even when one lane's Done check cannot run", async
   writeFileSync(broken, JSON.stringify({ ...record, cwd: join(f.root, "vanished") }));
   const res = await cli(["status"], f.env);
   expect(res.code).toBe(0);
-  expect(res.stdout).toMatch(/^healthy\tdori=done-claimed\tdone=live\t/m);
-  expect(res.stdout).toMatch(/^broken\tdori=working\tdone=error\t/m);
+  expect(res.stdout).toMatch(/^healthy\tdori=done-claimed\tpane=missing\tmismatch=no\tdone=live\t/m);
+  expect(res.stdout).toMatch(/^broken\tdori=working\tpane=missing\tmismatch=yes\tdone=error\t/m);
 });
 
 test("status lists open lanes by default and closed ones only with --all or by key", async () => {
@@ -168,7 +198,7 @@ test("status honors a home-expanded configured registry when no state override i
   f.lane("configured", 'command ["true"]', "paused");
   const res = await cli(["status", "configured"], { ...f.env, DORI_STATE_DIR: undefined });
   expect(res.code).toBe(0);
-  expect(res.stdout).toContain("configured\tdori=paused\tdone=live");
+  expect(res.stdout).toContain("configured\tdori=paused\tpane=missing\tmismatch=yes\tdone=live");
 });
 
 test("status reconciles a delivered queued instruction and reports it", async () => {
@@ -196,7 +226,7 @@ test("status reconciles a delivered queued instruction and reports it", async ()
 
   const res = await cli(["status", "queued-delivered"], f.env);
   expect(res.code).toBe(0);
-  expect(res.stdout).toContain("queued-delivered\tdori=working\tdone=live\tpending=0\t");
+  expect(res.stdout).toContain("queued-delivered\tdori=working\tpane=missing\tmismatch=yes\tdone=live\tpending=0\t");
   const reports = readFileSync(join(f.state, "lanes", "queued-delivered", "reports.jsonl"), "utf8")
     .trim()
     .split("\n")
@@ -224,7 +254,7 @@ test("status reports an undelivered queued instruction once when a done lane has
 
   const first = await cli(["status", "queued-lost"], f.env);
   expect(first.code).toBe(0);
-  expect(first.stdout).toContain("queued-lost\tdori=done-claimed\tdone=live\tpending=1\t");
+  expect(first.stdout).toContain("queued-lost\tdori=done-claimed\tpane=missing\tmismatch=no\tdone=live\tpending=1\t");
   await cli(["status", "queued-lost"], f.env);
   const reports = readFileSync(join(f.state, "lanes", "queued-lost", "reports.jsonl"), "utf8")
     .trim()
@@ -296,12 +326,44 @@ exec bash -s
   };
   const before = await cli(["status", "remote"], env);
   expect(before.code).toBe(0);
-  expect(before.stdout).toContain("remote\tdori=paused\tdone=missing");
+  expect(before.stdout).toContain("remote\tdori=paused\tpane=missing\tmismatch=yes\tdone=missing");
   const close = await cli(["close", "remote", "--stopped", "remote stop"], env);
   expect(close.code).toBe(0);
   expect(JSON.parse(readFileSync(record, "utf8")).status).toBe("closed");
   expect(JSON.parse(readFileSync(target, "utf8")).note).toBe("remote stop");
   expect(existsSync(join(local.root, "done.json"))).toBe(false);
   const after = await cli(["status", "remote"], env);
-  expect(after.stdout).toContain("remote\tdori=closed\tdone=live");
+  expect(after.stdout).toContain("remote\tdori=closed\tpane=missing\tmismatch=no\tdone=live");
+});
+
+test("status prints actual pane state beside dori status and marks mismatches", async () => {
+  const f = fixture();
+  const states = [
+    ["pane-working", "working", "working"],
+    ["pane-idle", "working", "idle"],
+    ["pane-shell", "working", "shell"],
+    ["pane-missing", "working", "missing"],
+    ["pane-paused-working", "paused", "working"],
+    ["pane-paused-idle", "paused", "idle"],
+    ["pane-closed-idle", "closed", "idle"],
+  ] as const;
+  writeFileSync(
+    f.paneStates,
+    states
+      .map(([, , pane], index) => pane === "missing" ? "" : `w9:p${index + 1}=${pane}\n`)
+      .join(""),
+  );
+  const expected = new Map<string, string>();
+  states.forEach(([key, dori, pane], index) => {
+    const record = f.lane(key, 'command ["true"]', dori);
+    if (pane !== "missing") attachPane(record, `w9:p${index + 1}`);
+    const mismatch =
+      (dori === "working" && ["missing", "shell", "unknown"].includes(pane)) ||
+      (dori === "paused" && ["missing", "shell", "unknown", "working"].includes(pane)) ||
+      (dori !== "working" && dori !== "paused" && pane === "working");
+    expected.set(key, `${key}\tdori=${dori}\tpane=${pane}\tmismatch=${mismatch ? "yes" : "no"}\tdone=live`);
+  });
+  const res = await cli(["status", "--all"], f.env);
+  expect(res.code).toBe(0);
+  for (const line of expected.values()) expect(res.stdout).toContain(line);
 });
