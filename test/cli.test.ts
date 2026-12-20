@@ -39,6 +39,7 @@ describe("CLI bin entrypoints", () => {
     expect(res.stdout).toContain("lane-control launch");
     expect(res.stdout).toContain("lane-control send");
     expect(res.stdout).toContain("--command");
+    expect(res.stdout).toContain("--force-amend");
     expect(res.stdout).toContain("lane-control close");
   });
 

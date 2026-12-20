@@ -4,6 +4,7 @@ import { omoSessionDirForCwd } from "../adapters/omo.ts";
 import { homeDir } from "../config.ts";
 import { shellQuote } from "../exec.ts";
 import type { Runner } from "../types.ts";
+import { parseProcessShellOnly } from "./pane-state.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -102,21 +103,6 @@ export function readLaneRecords(stateDir: string): RecoverLaneRecord[] {
   return records;
 }
 
-function parseProcessInfo(stdout: string): { readonly shellOnly: boolean } | null {
-  const root = parseJsonText(stdout);
-  if (!root || !isRecord(root.result) || !isRecord(root.result.process_info)) return null;
-  const info = root.result.process_info;
-  const shellPid = info.shell_pid;
-  const groupId = info.foreground_process_group_id;
-  const processes = info.foreground_processes;
-  if (typeof shellPid !== "number" || typeof groupId !== "number" || !Array.isArray(processes)) {
-    return null;
-  }
-  const shellOnly = groupId === shellPid &&
-    processes.every((entry: unknown) => isRecord(entry) && entry.pid === shellPid);
-  return { shellOnly };
-}
-
 function userMessageText(row: JsonRecord): string {
   const message = isRecord(row.message) ? row.message : undefined;
   if (row.type !== "message" || !message || message.role !== "user") return "";
@@ -200,8 +186,8 @@ export async function prepareLane(
     { env: ctx.env, timeoutMs: 15_000 },
   );
   if (proc.code !== 0) return failed(`FAILED key=${key} missing-pane`, "missing-pane");
-  const info = parseProcessInfo(proc.stdout);
-  if (!info || !info.shellOnly) {
+  const shellOnly = parseProcessShellOnly(proc.stdout);
+  if (shellOnly === null || !shellOnly) {
     return { kind: "skip", line: `SKIP key=${key} pane=${record.pane} occupied` };
   }
 

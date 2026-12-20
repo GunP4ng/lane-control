@@ -118,6 +118,9 @@ lane-control send --text "echo hello" w5Q:p12
 # GAP/CONFLICT/OWNER 세 줄을 기록하고 제거한 뒤 등록 브리프에 추가 단계 작성
 lane-control send --amend w5Q:p12 policy-instruction.md
 
+# 추가 단계 상한(5개)을 넘겨 6번째부터 강제로 추가
+lane-control send --amend --force-amend w5Q:p12 policy-instruction.md
+
 # 세션의 미완료 ask 이벤트를 우선 확인해 질문에 답변 (브리프 변경 없음)
 lane-control send --answer w5Q:p12 policy-answer.md
 
@@ -171,7 +174,10 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 정책 파일의 첫 세 줄은 `GAP: <목표와의 차이>`, `CONFLICT: <none 또는 대체 내용>`,
 `OWNER: Sol|Luna|lead`입니다. 헤더는 `~/.local/state/lane-send.log`에 남깁니다.
 일반 추가 지시는 열린 등록 lane 하나의 브리프에 잠금을 잡고 번호를 붙여 덧붙인 뒤,
-본문 대신 브리프 경로와 단계 번호를 전송합니다. `최종 목표`와 `성공 지표` 절의
+본문 대신 브리프 경로와 단계 번호를 전송합니다. 직전 추가 단계와 본문이 같으면 새 번호를
+붙이지 않고 그 단계 번호를 다시 전송합니다(브리프 미변경). 추가 단계가 5개를 넘으면
+`AMEND_REFUSED limit=5: launch a new lane for changed judgement criteria`와 exit 1로 거절하며
+`--force-amend`로만 넘습니다. `최종 목표`와 `성공 지표` 절의
 원본 바이트를 바꾸는 요청은 거절합니다. `DORI_CONFIG`와 `DORI_STATE_DIR`를 따르며,
 `LANE_HOST=desktop`의 브리프 변경에는 `LANE_SSH_HOST`를 지정해야 합니다.
 운영 래퍼는 `send --amend "$@"`를 호출하며 `--answer`, `--check`, `--verify`, `--stop`도
@@ -194,8 +200,12 @@ lane-close my-codex --force
 lane-close my-codex --stopped "소유자 지시로 중단"
 ```
 
-`lane-status`는 lane마다 `key`, `dori=<상태>`, `done=live|missing`, `pending=<수>`,
-각 신호의 실측 근거(JSON)를 탭으로 구분해 한 줄씩 냅니다. `done-claimed`는
+`lane-status`는 lane마다 `key`, `dori=<상태>`, `pane=<실제 상태>`, `mismatch=<yes|no>`,
+`done=live|missing`, `pending=<수>`, 각 신호의 실측 근거(JSON)를 탭으로 구분해 한 줄씩 냅니다.
+`pane=`은 실제 pane 상태(`missing` 없음, `shell` 빈 셸, agent `working`/`idle`/`blocked`/`done`,
+`unknown` 판정 불가)입니다. `mismatch=yes`는 `working`인데 pane이 `missing`·`shell`·`unknown`이거나,
+`paused`인데 pane이 `missing`·`shell`·`unknown`·`working`이거나, 그 밖의 상태인데 pane이 `working`인
+경우입니다. `done-claimed`는
 완료 주장이고 `live`는 지금 모든 Done 신호가 맞는다는 뜻입니다.
 `working`, `paused`, `done-claimed`, `closed` 등은 화면이 아닌 dori 레지스트리에서
 읽습니다. 화면의 `agent_status=done`은 완료 판정에 사용하지 않습니다.

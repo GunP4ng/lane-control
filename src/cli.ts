@@ -15,7 +15,7 @@ Usage:
     --host <mode>        local | laptop | desktop (default: LANE_HOST or desktop)
 
   lane-control send [options] <pane> <instruction-file>
-  lane-control send --amend [--answer] <pane> <policy-instruction-file>
+  lane-control send --amend [--force-amend] [--answer] <pane> <policy-instruction-file>
   lane-control send --answer <pane> <policy-answer-file>
   lane-control send [options] --text <msg> <pane>
   lane-control send --verify [--harness omo|agy|codex] [--timeout N] <pane> <marker>

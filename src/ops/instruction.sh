@@ -2,6 +2,7 @@
 # Registered-brief instruction policy; raw send owns transport and delivery receipts.
 # Usage: lane-send [--answer] pane instruction-file
 #        lane-send --verify pane marker | --check session-dir marker screen-file | --stop pane
+#        lane-send --force-amend pane instruction-file
 # Instruction bodies amend the registered brief; answers alone are sent directly.
 # Preserve exit 3 / LANE_SEND_QUEUED: accepted instructions must not be resent.
 set -euo pipefail
@@ -14,12 +15,20 @@ case "$LANE_HOST" in local|laptop|desktop) ;; *) fail 'invalid LANE_HOST' ;; esa
 export LANE_WSL_DISTRO=${LANE_WSL_DISTRO:-Ubuntu-24.04}
 export HERDR_GATED=1
 ANSWER=
-if [[ ${1:-} = --answer ]]; then ANSWER=1; shift; fi
+FORCE_AMEND=
+while [[ $# -gt 0 ]]; do
+  case "${1:-}" in
+    --answer) ANSWER=1; shift ;;
+    --force-amend) FORCE_AMEND=1; shift ;;
+    *) break ;;
+  esac
+done
 case "${1:-}" in
   --check|--verify|--stop)
     [[ -z "$ANSWER" ]] || fail '--answer requires a pane and instruction file'
     exec "$CONTROL" send "$@" ;;
 esac
+[[ -z "$FORCE_AMEND" || -z "$ANSWER" ]] || fail '--force-amend requires an amendment'
 [[ $# = 2 ]] || fail 'usage: lane-send [--answer] <pane> <instruction-file>'
 PANE=$1; MSG=$2
 [[ $PANE =~ ^w[A-Za-z0-9]+:p[A-Za-z0-9]+$ ]] || fail "not a herdr pane id: $PANE"
@@ -41,7 +50,7 @@ if [[ -z "$ANSWER" ]]; then
   AMEND=$(mktemp)
   # Encode bytes as an argv value; never interpolate instruction text into shell code.
   {
-    printf "python3 - %q %q <<'LANE_AMEND_PY'\n" "$PANE" "$(base64 -w0 -- "$BODY")"
+    printf "python3 - %q %q %q <<'LANE_AMEND_PY'\n" "$PANE" "$(base64 -w0 -- "$BODY")" "$FORCE_AMEND"
     cat <<'PY'
 import base64
 import datetime
@@ -52,7 +61,11 @@ from pathlib import Path
 import re
 import sys
 
-pane, encoded = sys.argv[1:]
+MAX_ADDED_STEPS = 5
+REFUSE_EXIT = 75
+
+pane, encoded = sys.argv[1:3]
+force_amend = len(sys.argv) > 3 and sys.argv[3] == "1"
 body = base64.b64decode(encoded)
 protected = re.compile(r"^ {0,3}##[ \t]+(?:최종 목표|성공 지표)[ \t]*(?:#+[ \t]*)?\r?$".encode(), re.M)
 if protected.search(body):
@@ -80,31 +93,49 @@ def sections(text: bytes) -> list[bytes]:
         result.append(text[heading.start():end])
     return result
 
-# Lock the brief inode while allocating a number and writing; concurrent sends cannot
-# reuse a step number or overwrite each other's bytes.
-with brief.open("r+b") as stream:
-    fcntl.flock(stream, fcntl.LOCK_EX)
-    before = stream.read()
-    numbers = re.findall(r"^## 추가 단계 ([0-9]+) \(".encode(), before, re.M)
-    number = max((int(n) for n in numbers), default=0) + 1
-    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    separator = b"" if before.endswith(b"\n") else b"\n"
-    after = before + separator + f"## 추가 단계 {number} ({stamp})\n".encode() + body
-    if sections(before) != sections(after):
-        sys.exit("LANE_SEND_FAIL 최종 목표·성공 지표 바이트 변경: 새 lane을 띄워라")
-    stream.seek(0)
-    stream.write(after)
-    stream.flush()
-    os.fsync(stream.fileno())
-print(f"{brief}의 추가 단계 {number}을 읽고 그 단계의 지시대로 하라")
+def main() -> int:
+    with brief.open("r+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        before = stream.read()
+        headers = list(re.finditer(r"^## 추가 단계 ([0-9]+) \([^\r\n]*\)\r?\n".encode(), before, re.M))
+        if headers:
+            last = headers[-1]
+            if body == before[last.end():]:
+                print(f"{brief}의 추가 단계 {int(last.group(1))}을 읽고 그 단계의 지시대로 하라")
+                return 0
+        if len(headers) >= MAX_ADDED_STEPS and not force_amend:
+            print("AMEND_REFUSED limit=5: launch a new lane for changed judgement criteria")
+            return REFUSE_EXIT
+        numbers = [int(match.group(1)) for match in headers]
+        number = max(numbers, default=0) + 1
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        separator = b"" if before.endswith(b"\n") else b"\n"
+        after = before + separator + f"## 추가 단계 {number} ({stamp})\n".encode() + body
+        if sections(before) != sections(after):
+            sys.exit("LANE_SEND_FAIL 최종 목표·성공 지표 바이트 변경: 새 lane을 띄워라")
+        stream.seek(0)
+        stream.write(after)
+        stream.flush()
+        os.fsync(stream.fileno())
+        print(f"{brief}의 추가 단계 {number}을 읽고 그 단계의 지시대로 하라")
+        return 0
+
+sys.exit(main())
 LANE_AMEND_PY
 PY
   } > "$AMEND"
+  RCFG=0
   if [[ $LANE_HOST = desktop ]]; then
-    NOTICE=$(ssh -o ConnectTimeout=10 "$LANE_SSH_HOST" "wsl --cd ~ -d $LANE_WSL_DISTRO -- bash -s" < "$AMEND") \
-      || fail 'could not amend registered lane brief on remote host'
+    NOTICE=$(ssh -o ConnectTimeout=10 "$LANE_SSH_HOST" "wsl --cd ~ -d $LANE_WSL_DISTRO -- bash -s" < "$AMEND") || RCFG=$?
   else
-    NOTICE=$(bash "$AMEND") || fail 'could not amend registered lane brief'
+    NOTICE=$(bash "$AMEND") || RCFG=$?
+  fi
+  if [[ $RCFG = 75 ]]; then
+    printf '%s\n' "$NOTICE"
+    exit 1
+  elif [[ $RCFG != 0 ]]; then
+    if [[ $LANE_HOST = desktop ]]; then fail 'could not amend registered lane brief on remote host'; fi
+    fail 'could not amend registered lane brief'
   fi
   printf '%s\n' "$NOTICE" > "$BODY"
 fi
