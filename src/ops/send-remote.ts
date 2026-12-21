@@ -27,6 +27,10 @@ export async function runRemoteSend(
     'export PATH="${NODE_BIN:+$NODE_BIN:}$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1 LANE_HOST=local',
   ];
   const remoteArgs = ["send"];
+  if (opts.mode === "send" && opts.workflow) {
+    remoteArgs.push("--workflow", opts.workflow);
+    if (opts.workflowTimeoutSec !== undefined) remoteArgs.push("--workflow-timeout", String(opts.workflowTimeoutSec));
+  }
   if (opts.mode !== "stop" && opts.mode !== "command" && opts.waitDeliverySec !== undefined) {
     remoteArgs.push("--wait-delivery", String(opts.waitDeliverySec));
   }
@@ -63,7 +67,11 @@ export async function runRemoteSend(
       `elif command -v lane-control >/dev/null 2>&1; then lane-control ${quotedArgs}${trailingArg}; ` +
       `else bun ${shellQuote(localCli)} ${quotedArgs}${trailingArg}; fi`,
   );
-  const res = await runRemoteBash(runner, lines.join("\n") + "\n", env);
+  const workflowTimeout = opts.mode === "send" && opts.workflow
+    ? ((opts.timeoutSec ?? Number(env.LANE_SEND_TIMEOUT ?? 60)) +
+      (opts.waitDeliverySec ?? opts.workflowTimeoutSec ?? 120) + (opts.workflowTimeoutSec ?? 120) + 30) * 1000
+    : 300_000;
+  const res = await runRemoteBash(runner, lines.join("\n") + "\n", env, Math.max(300_000, workflowTimeout));
   if (res.stdout.trimEnd()) out(res.stdout.trimEnd());
   if (res.stderr.trimEnd()) err(res.stderr.trimEnd());
   return res.code;

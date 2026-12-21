@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runRemoteSend } from "../src/ops/send-remote.ts";
 import type { Runner } from "../src/types.ts";
+import { defaultRunner } from "../src/exec.ts";
 
 test("remote answer health checks the selected target and refuses before SSH when unhealthy", async () => {
   const calls: string[] = [];
@@ -55,4 +59,49 @@ test("remote transport forwards answer and delivery-wait options and preserves q
   expect(script).not.toContain("literal $(false)");
   expect(code).toBe(3);
   expect(out).toEqual(["LANE_SEND_QUEUED accepted; do not resend"]);
+});
+
+const workflowRoots: string[] = [];
+afterEach(() => { for (const root of workflowRoots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+test.each([true, false])("remote workflow real CLI requires a native receipt: %s", async (native) => {
+  const home = mkdtempSync(join(tmpdir(), "lane-remote-workflow-"));
+  workflowRoots.push(home);
+  mkdirSync(join(home, ".local/bin"), { recursive: true });
+  writeFileSync(join(home, ".local/bin/herdr"),
+    readFileSync(join(import.meta.dir, "fixtures/workflow-herdr.ts")), { mode: 0o755 });
+  if (native) writeFileSync(join(home, "native"), "");
+  const runner: Runner = async (argv, opts) => {
+    if (argv[0] !== "ssh") return { code: 0, stdout: "", stderr: "" };
+    const script = opts?.stdin ?? "";
+    const source = new URL("../src/cli.ts", import.meta.url).pathname;
+    const prelude = `lane-control() { bun '${source}' "$@"; }\n`;
+    return defaultRunner(["bash", "-s"], {
+      env: { ...process.env, HOME: home, LANE_HOST: "local" },
+      stdin: prelude + script,
+    });
+  };
+  const out: string[] = [];
+  const errors: string[] = [];
+  const code = await runRemoteSend({
+    mode: "send", workflow: "mass-ulw", workflowTimeoutSec: 0,
+    pane: "w1:p1", text: "Do nothing.",
+  }, { ...process.env, HOME: home, LANE_SSH_HOST: "selected-host" },
+  runner, (line) => out.push(line), (line) => errors.push(line));
+  expect(code).toBe(native ? 0 : 1);
+  expect(out.join("\n")).toContain(native ? "WORKFLOW_OK w1:p1 mass-ulw dag_1234-abcd" : "WORKFLOW_UNCONFIRMED ");
+  expect(readFileSync(join(home, "submissions"), "utf8")).toBe("sent\n");
+  expect(errors).toEqual([]);
+});
+
+test("remote workflow transport deadline includes delivery and receipt waits", async () => {
+  let timeoutMs: number | undefined;
+  const runner: Runner = async (argv, opts) => {
+    if (argv[0] === "ssh") timeoutMs = opts?.timeoutMs;
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  await runRemoteSend({
+    mode: "send", workflow: "mass-ulw", workflowTimeoutSec: 200, pane: "w1:p1", text: "Receipt QA.",
+  }, { HOME: "/tmp/fixture-home", LANE_SSH_HOST: "selected-host" }, runner, () => {}, () => {});
+  expect(timeoutMs).toBe(490_000);
 });

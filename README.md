@@ -126,6 +126,7 @@ lane-control send --answer w5Q:p12 policy-answer.md
 
 # 대기열 접수 후 실제 세션 기록까지 최대 60초 기다림 (재전송 없음)
 lane-control send --wait-delivery 60 w5Q:p12 instruction.md
+lane-control send --workflow mass-ulw --workflow-timeout 120 w5Q:p12 instruction.md # native DAG 영수증만 WORKFLOW_OK/0; timeout은 WORKFLOW_UNCONFIRMED/nonzero (재전송 없음)
 
 # 이전 전송 마커 재확인 (재전송 없음)
 lane-control send --verify w5Q:p12 "[lane-send-...]"

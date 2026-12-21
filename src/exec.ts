@@ -71,13 +71,14 @@ export async function runRemoteBash(
   runner: Runner,
   script: string,
   env: Readonly<Record<string, string | undefined>>,
+  timeoutMs = 300_000,
 ): Promise<ExecResult> {
   const sshHost = env.LANE_SSH_HOST;
   if (!sshHost) return { code: 2, stdout: "", stderr: "LANE_SSH_HOST is not set (user@host of the remote WSL machine)" };
   const wslDistro = env.LANE_WSL_DISTRO || "Ubuntu-24.04";
   return runner(
     ["ssh", "-o", "ConnectTimeout=10", sshHost, `wsl --cd ~ -d ${wslDistro} -- bash -s`],
-    { env, stdin: script, timeoutMs: 300_000 },
+    { env, stdin: script, timeoutMs },
   );
 }
 

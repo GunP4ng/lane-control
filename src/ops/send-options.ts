@@ -46,6 +46,8 @@ export interface SendLiveOptions {
   readonly timeoutSec?: number;
   readonly answer?: boolean;
   readonly waitDeliverySec?: number;
+  readonly workflow?: "mass-ulw";
+  readonly workflowTimeoutSec?: number;
   readonly pollIntervalMs?: number;
   readonly enterRetryDelayMs?: number;
   readonly sendGateCmd?: string;

@@ -81,6 +81,19 @@ describe("CLI bin entrypoints", () => {
     expect(res.stderr).toContain("usage: lane-close");
   });
 
+  test.each([
+    ["--workflow", "unknown"],
+    ["--workflow", "mass-ulw", "--workflow-timeout", "-1"],
+    ["--workflow-timeout", "1"],
+    ["--workflow", "mass-ulw", "--command"],
+    ["--workflow", "mass-ulw", "--harness", "codex"],
+  ].map((args) => ({ args })))("lane-send rejects invalid workflow options before touching a pane: %j", async ({ args }) => {
+    const res = await runBin("lane-send", [...args, "w1:p1", "missing-instruction"], { LANE_HOST: "local" });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("workflow");
+    expect(res.stdout).toBe("");
+  });
+
   test("amend preserves check delivery receipts and answer mode refusals", async () => {
     const root = makeTempDir();
     const session = join(root, "session");

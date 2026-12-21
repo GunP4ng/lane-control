@@ -338,7 +338,7 @@ exec bash -s
 
 test("status prints actual pane state beside dori status and marks mismatches", async () => {
   const f = fixture();
-  const states = [
+  const states: readonly (readonly [string, string, string])[] = [
     ["pane-working", "working", "working"],
     ["pane-idle", "working", "idle"],
     ["pane-shell", "working", "shell"],
