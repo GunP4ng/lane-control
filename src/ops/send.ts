@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { detectAdapterForPane, getAdapter } from "../adapters/index.ts";
+import { readOmoWorkflowReceipt } from "../adapters/omo-workflow.ts";
 import {
   defaultRunner,
   herdrPaneGet,
@@ -171,6 +172,10 @@ export async function runSend(opts: SendOptions): Promise<number> {
   }
 
   const adapter = detectAdapterForPane(pane, opts.harness);
+  if (opts.workflow && (opts.mode !== "send" || opts.answer || adapter.name !== "omo")) {
+    out("WORKFLOW_UNCONFIRMED --workflow requires an ordinary omo send; nothing sent");
+    return 2;
+  }
   if (opts.mode === "send" && opts.answer) {
     if (adapter.name !== "omo") {
       out("LANE_SEND_FAIL --answer currently requires an omo pane; nothing sent");
@@ -212,10 +217,31 @@ export async function runSend(opts: SendOptions): Promise<number> {
   };
 
   const timeoutSec = opts.timeoutSec ?? Number(env.LANE_SEND_TIMEOUT ?? 60);
+  const workflowTimeoutSec = opts.workflowTimeoutSec ?? 120;
+  const waitDeliverySec = opts.waitDeliverySec ?? (opts.workflow ? workflowTimeoutSec : undefined);
   const pollIntervalMs = opts.pollIntervalMs ?? 2000;
   const enterRetryDelayMs = opts.enterRetryDelayMs ?? Math.min(pollIntervalMs, 800);
   let sinceMs = 0;
   let queuedDeadline: number | undefined;
+  const delivered = async (logPath: string | null, sessionId?: string | null): Promise<number> => {
+    reportDelivered(logPath);
+    if (!opts.workflow) {
+      out("LANE_SEND_OK");
+      return 0;
+    }
+    const deadline = Date.now() + workflowTimeoutSec * 1000;
+    for (;;) {
+      const runId = logPath ? readOmoWorkflowReceipt({ logPath, marker, sinceMs, sessionId }) : null;
+      if (runId) {
+        out(`WORKFLOW_OK ${paneId} ${opts.workflow} ${runId}`);
+        return 0;
+      }
+      if (Date.now() >= deadline) break;
+      await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
+    }
+    out(`WORKFLOW_UNCONFIRMED ${paneId} ${opts.workflow} native start receipt timed out; do not resend`);
+    return 1;
+  };
 
   if (opts.mode === "send") {
     // Check that the input box is currently empty before typing anything.
@@ -234,8 +260,11 @@ export async function runSend(opts: SendOptions): Promise<number> {
 
     const body =
       opts.text !== undefined ? opts.text : readFileSync(opts.instructionFile!, "utf8");
-    const payload = `${marker}\n${body}`;
-    sinceMs = Date.now() - 5000;
+    const workflowBody = opts.workflow
+      ? `${opts.workflow}\nExecute this instruction using the native workflow tool. Start a new DAG run; do not substitute a plan, todo, or manual local run.\n${body}`
+      : body;
+    const payload = `${marker}\n${workflowBody}`;
+    sinceMs = opts.workflow ? Date.now() : Date.now() - 5000;
 
     await herdrPaneSendText(runner, paneId, payload, env);
     await herdrPaneSendKeys(runner, paneId, "enter", env);
@@ -249,21 +278,20 @@ export async function runSend(opts: SendOptions): Promise<number> {
       pane: afterEnterPane,
       marker,
       screenText: afterEnterScreen,
-      sinceMs,
+      // Delivery uses filesystem mtime (coarse on some hosts); receipts use exact row time.
+      sinceMs: opts.workflow ? sinceMs - 5000 : sinceMs,
       env,
     });
     if (firstCheck.ok) {
-      reportDelivered(firstCheck.logPath);
-      out("LANE_SEND_OK");
-      return 0;
+      return delivered(firstCheck.logPath, afterEnterPane.agentSessionId);
     }
     if (firstCheck.queued) {
-      if (!opts.waitDeliverySec) {
+      if (!waitDeliverySec) {
         recordQueued(afterEnterPane);
-        out("LANE_SEND_QUEUED accepted; do not resend");
+        out(opts.workflow ? "WORKFLOW_UNCONFIRMED delivery queued; do not resend" : "LANE_SEND_QUEUED accepted; do not resend");
         return 3;
       }
-      queuedDeadline = Date.now() + opts.waitDeliverySec * 1000;
+      queuedDeadline = Date.now() + waitDeliverySec * 1000;
     } else if (!firstCheck.logPath && firstCheck.typed) {
       await herdrPaneSendKeys(runner, paneId, "enter", env);
     }
@@ -280,22 +308,20 @@ export async function runSend(opts: SendOptions): Promise<number> {
       pane: currentPane,
       marker,
       screenText: screen,
-      sinceMs,
+      sinceMs: opts.workflow ? sinceMs - 5000 : sinceMs,
       env,
     });
     if (verdict.ok) {
-      reportDelivered(verdict.logPath);
-      out("LANE_SEND_OK");
-      return 0;
+      return delivered(verdict.logPath, currentPane.agentSessionId);
     }
     if (verdict.queued) {
       sawQueued = true;
-      if (!opts.waitDeliverySec) {
+      if (!waitDeliverySec) {
         recordQueued(currentPane);
-        out("LANE_SEND_QUEUED accepted; do not resend");
+        out(opts.workflow ? "WORKFLOW_UNCONFIRMED delivery queued; do not resend" : "LANE_SEND_QUEUED accepted; do not resend");
         return 3;
       }
-      queuedDeadline ??= Date.now() + opts.waitDeliverySec * 1000;
+      queuedDeadline ??= Date.now() + waitDeliverySec * 1000;
     }
     lastReason = verdict.reason ?? lastReason;
     if (opts.mode === "send" && verdict.deliveryKey && !immediateDeliverySent) {
@@ -310,6 +336,10 @@ export async function runSend(opts: SendOptions): Promise<number> {
   }
 
   if (sawQueued) recordQueued(pane);
+  if (opts.workflow) {
+    out(`WORKFLOW_UNCONFIRMED ${paneId} ${opts.workflow} delivery ${sawQueued ? "queued" : "failed"}; do not resend`);
+    return sawQueued ? 3 : 1;
+  }
   out(sawQueued ? "LANE_SEND_QUEUED delivery not yet confirmed; do not resend" : `LANE_SEND_FAIL ${lastReason}`);
   return sawQueued ? 3 : 1;
 }

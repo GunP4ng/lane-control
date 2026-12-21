@@ -23,6 +23,7 @@ Usage:
   lane-control send --stop <pane>
   lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"
     --wait-delivery N    Wait up to N seconds for an accepted queue item; never resend
+    --workflow mass-ulw [--workflow-timeout N]  Require a new native OmO DAG receipt (default: 120s); never resend
 
   lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--force] [--host local|laptop|desktop]
   lane-control status [key] [--all] [--host local|laptop|desktop]
@@ -139,6 +140,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       let timeoutSec: number | undefined;
       let answer = false;
       let waitDeliverySec: number | undefined;
+      let workflow: "mass-ulw" | undefined;
+      let workflowTimeoutSec: number | undefined;
       let marker: string | undefined;
       let text: string | undefined;
       let sendGateCmd: string | undefined;
@@ -167,6 +170,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           i++;
         } else if (arg === "--respond") {
           answer = true;
+        } else if (arg === "--workflow") {
+          const value = needValue(rest, i, arg);
+          if (value !== "mass-ulw") throw new Error("invalid --workflow value (expected mass-ulw)");
+          workflow = value;
+          i++;
+        } else if (arg === "--workflow-timeout") {
+          const value = Number(needValue(rest, i, arg));
+          if (!Number.isFinite(value) || value < 0) throw new Error("invalid --workflow-timeout value");
+          workflowTimeoutSec = value;
+          i++;
         } else if (arg === "--wait-delivery") {
           const parsed = Number(needValue(rest, i, arg));
           if (!Number.isFinite(parsed) || parsed < 0) {
@@ -193,6 +206,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         } else {
           positionals.push(arg);
         }
+      }
+
+      if ((workflow && (mode !== "send" || answer || (harness && harness !== "omo"))) ||
+        (workflowTimeoutSec !== undefined && !workflow)) {
+        throw new Error("--workflow requires an ordinary omo send; --workflow-timeout requires --workflow");
       }
 
       if (mode === "check") {
@@ -269,6 +287,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           waitDeliverySec,
           marker,
           sendGateCmd,
+          workflow,
+          workflowTimeoutSec,
         });
       }
 
@@ -286,6 +306,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         timeoutSec,
         marker,
         sendGateCmd,
+        workflow,
+        workflowTimeoutSec,
       });
     }
 
