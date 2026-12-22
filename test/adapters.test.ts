@@ -397,5 +397,20 @@ describe("adapter session delivery verification", () => {
     });
     expect(stuck.ok).toBe(false);
     expect(stuck.reason).toContain("input box still holds text");
+
+    // omp right-aligns a subagent hint on the bottom border while subagents run; it is not typed text.
+    const subagentHint = await ompAdapter.verifyDelivery({
+      ...baseCtx,
+      screenText: " π > ◒ GPT-6 Sol > 📁 /tmp/target ▶─45%──◀ 👥 2\n╰─                                   ←← to see 2 running agents",
+    });
+    expect(subagentHint.typed).toBe("");
+    expect(subagentHint.ok).toBe(true);
+
+    const typedWithHint = await ompAdapter.verifyDelivery({
+      ...baseCtx,
+      screenText: " π > ◒ GPT-6 Sol\n╰─ still typed unsent          ←← to see 1 running agent",
+    });
+    expect(typedWithHint.ok).toBe(false);
+    expect(typedWithHint.typed).toBe("still typed unsent");
   });
 });

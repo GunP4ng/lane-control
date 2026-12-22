@@ -345,10 +345,13 @@ export const ompAdapter: HarnessAdapter = {
       return { ok: false, logPath, typed: null, reason: fatal };
     }
 
-    const { typed, status } = parsePromptScreen(ctx.screenText, {
+    const parsed = parsePromptScreen(ctx.screenText, {
       prefixes: ["╰─", "╰"],
       placeholders: [/^[─━╭╮╰╯│]+$/, /^Ask anything/i, /^Type a message/i],
     });
+    const status = parsed.status;
+    // While subagents run, omp right-aligns "←← to see N running agents" on the bottom border line.
+    const typed = parsed.typed === null ? null : parsed.typed.replace(/\s*←+\s*to see \d+ running agents?\s*$/i, "").trim();
     const blocked = ctx.pane?.agentStatus === "blocked";
     const paused = status.toLowerCase().includes("goal paused");
 
