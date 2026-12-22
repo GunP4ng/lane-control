@@ -257,11 +257,38 @@ describe("lane-control launch", () => {
     expect(code).toBe(0);
     expect(readFileSync(join(f.root, "dori-gated"), "utf8").trim()).toBe("1");
     expect(readFileSync(join(f.root, "omo-model"), "utf8").trim()).toBe("anthropic/model");
-    expect(readFileSync(join(f.workdir, "brief.md"), "utf8")).toBe(readFileSync(f.brief, "utf8"));
+    expect(readFileSync(join(f.workdir, "brief-fixture.md"), "utf8")).toBe(readFileSync(f.brief, "utf8"));
     expect(existsSync(join(f.root, "injected"))).toBe(false);
     expect(existsSync(join(f.root, "title-injected"))).toBe(false);
     expect(existsSync(join(f.workdir, "STATE.md"))).toBe(false);
     expect(existsSync(join(f.workdir, "tried.md"))).toBe(false);
+  });
+
+  test("two lanes with different keys in one workdir keep separate sanitized brief files", async () => {
+    const f = createFixture();
+    const secondBrief = join(f.root, "second-input.md");
+    writeFileSync(secondBrief, "second lane brief\n");
+    const launch = (key: string, brief: string) => runLaunch({
+      key,
+      title: key,
+      brief,
+      workdir: f.workdir,
+      doneFile: "STATUS.json",
+      thread: "none",
+      model: "anthropic/model",
+      env: f.env,
+      out: () => {},
+      err: () => {},
+    });
+
+    expect(await launch("hvb/aawbridge", f.brief)).toBe(0);
+    expect(await launch("hvb/lab4", secondBrief)).toBe(0);
+
+    expect(readFileSync(join(f.workdir, "brief-hvb_aawbridge.md"), "utf8")).toBe(
+      readFileSync(f.brief, "utf8"),
+    );
+    expect(readFileSync(join(f.workdir, "brief-hvb_lab4.md"), "utf8")).toBe("second lane brief\n");
+    expect(existsSync(join(f.workdir, "brief.md"))).toBe(false);
   });
 
   test("omo effort stepping sends shift+tab until footer shows effort or exits 5", async () => {
@@ -481,7 +508,7 @@ describe("lane-control launch", () => {
     expect(argv[4]).toBe("-C");
     expect(argv[5]).toBe(f.workdir);
     expect(argv[6]).toBe("--dangerously-bypass-approvals-and-sandbox");
-    expect(argv[7]).toContain(join(f.workdir, "brief.md"));
+    expect(argv[7]).toContain(join(f.workdir, "brief-fixture.md"));
     expect(readFileSync(join(f.root, "codex-path"), "utf8").startsWith(`${f.binDir}:`)).toBe(true);
   });
 
