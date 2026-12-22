@@ -77,6 +77,10 @@ function cliEntrypointPath(): string {
   return resolve(fileURLToPath(new URL("../cli.ts", import.meta.url)));
 }
 
+function briefFileName(key: string): string {
+  return `brief-${key.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+}
+
 export async function runLaunch(opts: LaunchOptions): Promise<number> {
   const env: Record<string, string | undefined> = {
     ...(opts.env ?? process.env),
@@ -137,7 +141,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
       ? Buffer.concat([briefBytes, Buffer.from(appendText, "utf8")])
       : briefBytes;
     const delim = `LANE_BRIEF_${randomBytes(16).toString("hex")}`;
-    const remoteBrief = join(opts.workdir, "brief.md");
+    const remoteBrief = join(opts.workdir, briefFileName(opts.key));
     const localCli = cliEntrypointPath();
     const remoteArgs = [
       "launch",
@@ -175,7 +179,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
 
   // Local execution on the target host.
   mkdirSync(opts.workdir, { recursive: true, mode: 0o700 });
-  const targetBrief = join(opts.workdir, "brief.md");
+  const targetBrief = join(opts.workdir, briefFileName(opts.key));
   const sourceBriefBytes = readFileSync(opts.brief);
   const appendText = env.LANE_BRIEF_APPEND ?? "";
   const stagedBytes = appendText
