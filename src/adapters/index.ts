@@ -1,12 +1,13 @@
 import { ModelSpecError, type HarnessAdapter, type HarnessName, type PaneInfo, type ParsedModel } from "../types.ts";
 import { agyAdapter } from "./agy.ts";
 import { codexAdapter } from "./codex.ts";
+import { ompAdapter } from "./omp.ts";
 import { omoAdapter } from "./omo.ts";
 
 /**
  * Explicit-prefix adapters come first; omo handles `omo:*` as well as bare legacy model IDs.
  */
-export const ADAPTERS: readonly HarnessAdapter[] = [agyAdapter, codexAdapter, omoAdapter];
+export const ADAPTERS: readonly HarnessAdapter[] = [agyAdapter, codexAdapter, ompAdapter, omoAdapter];
 
 export function getAdapter(name: HarnessName): HarnessAdapter {
   const found = ADAPTERS.find((adapter) => adapter.name === name);

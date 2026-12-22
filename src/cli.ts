@@ -5,7 +5,7 @@ import { runRecoverCli } from "./ops/recover.ts";
 import { runSend } from "./ops/send.ts";
 import type { HarnessName } from "./types.ts";
 
-const USAGE = `lane-control — harness-neutral herdr lane control (omo, agy, codex)
+const USAGE = `lane-control — harness-neutral herdr lane control (omo, agy, codex, omp)
 
 Usage:
   lane-control launch [options] <key> <title> <brief> <workdir> <done-file> <thread> <model> [cwd]
@@ -18,10 +18,10 @@ Usage:
   lane-control send --amend [--force-amend] [--answer] <pane> <policy-instruction-file>
   lane-control send --answer <pane> <policy-answer-file>
   lane-control send [options] --text <msg> <pane>
-  lane-control send --verify [--harness omo|agy|codex] [--timeout N] <pane> <marker>
-  lane-control send --check [--harness omo|agy|codex] <session-path> <marker> <screen-file>
+  lane-control send --verify [--harness omo|agy|codex|omp] [--timeout N] <pane> <marker>
+  lane-control send --check [--harness omo|agy|codex|omp] <session-path> <marker> <screen-file>
   lane-control send --stop <pane>
-  lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"
+  lane-control send --command [--harness omo|agy|codex|omp] [--timeout N] <pane> "<slash command>"
     --wait-delivery N    Wait up to N seconds for an accepted queue item; never resend
     --workflow mass-ulw [--workflow-timeout N]  Require a new native OmO DAG receipt (default: 120s); never resend
 
@@ -32,8 +32,8 @@ Usage:
 `;
 
 function parseHarness(value: string | undefined): HarnessName {
-  if (value === "omo" || value === "agy" || value === "codex") return value;
-  throw new Error(`invalid --harness value: ${value ?? "(missing)"} (expected omo|agy|codex)`);
+  if (value === "omo" || value === "agy" || value === "codex" || value === "omp") return value;
+  throw new Error(`invalid --harness value: ${value ?? "(missing)"} (expected omo|agy|codex|omp)`);
 }
 
 function needValue(argv: readonly string[], index: number, flag: string): string {
@@ -216,7 +216,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       if (mode === "check") {
         if (positionals.length !== 3) {
           console.log(
-            "LANE_SEND_FAIL usage: lane-send --check [--harness omo|agy|codex] <session-path> <marker> <screen-file>",
+            "LANE_SEND_FAIL usage: lane-send --check [--harness omo|agy|codex|omp] <session-path> <marker> <screen-file>",
           );
           return 1;
         }
@@ -259,7 +259,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         }
         if (positionals.length !== 2) {
           console.log(
-            'COMMAND_REFUSED usage: lane-send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"',
+            'COMMAND_REFUSED usage: lane-send --command [--harness omo|agy|codex|omp] [--timeout N] <pane> "<slash command>"',
           );
           return 2;
         }
