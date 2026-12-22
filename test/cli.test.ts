@@ -49,7 +49,7 @@ describe("CLI bin entrypoints", () => {
     expect(res.stderr).toContain("usage: lane-launch");
   });
 
-  test("lane-send --check works via bin wrapper for omo, agy, and codex", async () => {
+  test("lane-send --check works via bin wrapper for agy and omp", async () => {
     const root = makeTempDir();
     const agyDir = join(root, "agy");
     mkdirSync(agyDir, { recursive: true });
@@ -63,6 +63,28 @@ describe("CLI bin entrypoints", () => {
     const res = await runBin("lane-send", ["--check", "--harness", "agy", agyDir, "[m1]", screen]);
     expect(res.code).toBe(0);
     expect(res.stdout.trim()).toBe("LANE_SEND_OK");
+
+    const ompSessions = join(root, "omp-agent", "sessions", "-tmp-x");
+    mkdirSync(ompSessions, { recursive: true });
+    writeFileSync(
+      join(ompSessions, "session.jsonl"),
+      [
+        JSON.stringify({ type: "session", version: 3, id: "s1", cwd: "/tmp/x" }),
+        JSON.stringify({
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text: "[m2] hi" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+    const ompScreen = join(root, "omp-screen.txt");
+    writeFileSync(ompScreen, " π > ◔ model\n╰─\n");
+    const ompRes = await runBin(
+      "lane-send",
+      ["--check", "--harness", "omp", join(root, "omp-agent", "sessions"), "[m2]", ompScreen],
+      { PI_CODING_AGENT_DIR: join(root, "omp-agent") },
+    );
+    expect(ompRes.code).toBe(0);
+    expect(ompRes.stdout.trim()).toBe("LANE_SEND_OK");
   });
 
   test("lane-control send --command rejects non-allowlisted input before touching a pane", async () => {

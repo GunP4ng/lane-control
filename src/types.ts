@@ -1,4 +1,4 @@
-export type HarnessName = "omo" | "agy" | "codex";
+export type HarnessName = "omo" | "agy" | "codex" | "omp";
 
 export interface ParsedModel {
   readonly harness: HarnessName;

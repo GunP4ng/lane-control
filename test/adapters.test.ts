@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agyAdapter } from "../src/adapters/agy.ts";
 import { codexAdapter } from "../src/adapters/codex.ts";
+import { ompAdapter } from "../src/adapters/omp.ts";
 import { resolveAdapterForModel } from "../src/adapters/index.ts";
 import { omoAdapter } from "../src/adapters/omo.ts";
 import { isWindowsInteropPath, resolveLinuxBinary } from "../src/config.ts";
@@ -24,7 +25,7 @@ afterEach(() => {
 });
 
 describe("model specification parsing", () => {
-  test("parses valid omo, agy, and codex specs", () => {
+  test("parses valid omo, agy, codex, and omp specs", () => {
     expect(resolveAdapterForModel("anthropic/model").parsed).toEqual({
       harness: "omo",
       model: "anthropic/model",
@@ -59,6 +60,17 @@ describe("model specification parsing", () => {
       effort: "ultra",
       raw: "codex:gpt-6.2-sol:ultra",
     });
+    expect(resolveAdapterForModel("omp:opencode-go/deepseek-v4.1-flash").parsed).toEqual({
+      harness: "omp",
+      model: "opencode-go/deepseek-v4.1-flash",
+      raw: "omp:opencode-go/deepseek-v4.1-flash",
+    });
+    expect(resolveAdapterForModel("omp:opencode-go/deepseek-v4.1-flash:low").parsed).toEqual({
+      harness: "omp",
+      model: "opencode-go/deepseek-v4.1-flash",
+      effort: "low",
+      raw: "omp:opencode-go/deepseek-v4.1-flash:low",
+    });
   });
 
   test("rejects malformed specs for every harness", () => {
@@ -71,6 +83,14 @@ describe("model specification parsing", () => {
       "codex::high",
       "codex:model:bogus",
       "codex:model:extra:high",
+      "omp:",
+      "omp::low",
+      "omp:model",
+      "omp:/model",
+      "omp:provider/",
+      "omp:provider/model:",
+      "omp:provider/model:bogus",
+      "omp:provider/model:extra:high",
       "omo:",
       "anthropic/model:bogus",
     ];
@@ -113,6 +133,43 @@ describe("Linux binary resolution for codex", () => {
       "/mnt/c/Users/alice/AppData/Roaming/npm/codex",
     );
     expect(refusedOverride).toBeNull();
+  });
+});
+
+describe("Linux binary resolution for omp", () => {
+  test("prefers Linux omp over Windows interop PATH entries and refuses /mnt override", async () => {
+    const root = makeTempDir();
+    const home = join(root, "home");
+    const binDir = join(home, ".local", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const linuxOmp = join(binDir, "omp");
+    writeFileSync(linuxOmp, "#!/bin/sh\necho omp\n");
+    chmodSync(linuxOmp, 0o755);
+
+    const env = { HOME: home, PATH: "/mnt/c/Users/alice/AppData/Roaming/npm:/nonexistent" };
+    const ctx = {
+      key: "fixture",
+      title: "omp",
+      briefPath: join(root, "brief.md"),
+      doneSignal: "file x json:.done=true",
+      thread: "none",
+      cwd: root,
+      spec: {
+        harness: "omp" as const,
+        model: "opencode-go/deepseek-v4.1-flash",
+        effort: "low",
+        raw: "omp:opencode-go/deepseek-v4.1-flash:low",
+      },
+      env,
+    };
+    const plan = await ompAdapter.buildLaunch(ctx);
+    expect(plan.mode).toBe("herdr-adopt");
+    expect(plan.argv?.[0]).toBe(linuxOmp);
+    expect(plan.prependPath).toEqual([binDir]);
+
+    await expect(
+      ompAdapter.buildLaunch({ ...ctx, env: { ...env, LANE_OMP_BIN: "/mnt/c/Users/alice/npm/omp" } }),
+    ).rejects.toThrow(/Linux omp CLI not found/);
   });
 });
 
@@ -287,5 +344,58 @@ describe("adapter session delivery verification", () => {
       env: { HOME: root },
     });
     expect(ok.ok).toBe(true);
+  });
+
+  test("omp matches session JSONL by cwd and treats the band prompt as empty", async () => {
+    const root = makeTempDir();
+    const agentDir = join(root, "omp-agent");
+    const sessionsDir = join(agentDir, "sessions", "-working-target");
+    mkdirSync(sessionsDir, { recursive: true });
+    const marker = "[lane-send-omp-1]";
+
+    writeFileSync(
+      join(sessionsDir, "wrong-cwd.jsonl"),
+      [
+        JSON.stringify({ type: "session", version: 3, id: "s-wrong", cwd: "/tmp/other" }),
+        JSON.stringify({
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text: `${marker}\nhello` }] },
+        }),
+      ].join("\n") + "\n",
+    );
+    const screenIdle = [
+      " π > ◔ DeepSeek V4.1 Flash > 📁 /tmp/target > $0.00 ▶─1%──",
+      "╰─",
+    ].join("\n");
+    const baseCtx = {
+      pane: { paneId: "w5Q:p9", cwd: "/tmp/target", agent: "omp", agentStatus: "idle" },
+      marker,
+      screenText: screenIdle,
+      sinceMs: 0,
+      env: { HOME: root, PI_CODING_AGENT_DIR: agentDir },
+    };
+    const wrongCwd = await ompAdapter.verifyDelivery(baseCtx);
+    expect(wrongCwd.ok).toBe(false);
+
+    writeFileSync(
+      join(sessionsDir, "target.jsonl"),
+      [
+        JSON.stringify({ type: "session", version: 3, id: "s-target", cwd: "/tmp/target" }),
+        JSON.stringify({
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text: `${marker}\necho hi` }] },
+        }),
+      ].join("\n") + "\n",
+    );
+    const matched = await ompAdapter.verifyDelivery(baseCtx);
+    expect(matched.ok).toBe(true);
+    expect(matched.logPath).toContain("target.jsonl");
+
+    const stuck = await ompAdapter.verifyDelivery({
+      ...baseCtx,
+      screenText: " π > ◔ DeepSeek V4.1 Flash\n╰─ still typed unsent",
+    });
+    expect(stuck.ok).toBe(false);
+    expect(stuck.reason).toContain("input box still holds text");
   });
 });

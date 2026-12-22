@@ -54,7 +54,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isHarness(value: unknown): value is HarnessName {
-  return value === "omo" || value === "agy" || value === "codex";
+  return value === "omo" || value === "agy" || value === "codex" || value === "omp";
 }
 
 export function doriStateDir(env: Readonly<Record<string, string | undefined>>): string {

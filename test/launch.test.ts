@@ -136,6 +136,15 @@ printf '%s\\n' "$PATH" > "$FIXTURE/codex-path"
 `,
   );
 
+  writeBin(
+    "omp",
+    `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$@" > "$FIXTURE/omp-argv"
+printf '%s\\n' "$PATH" > "$FIXTURE/omp-path"
+`,
+  );
+
   const brief = join(root, "input.md");
   writeFileSync(brief, `LANE_BRIEF_EOF\n$(touch ${root}/injected)\n`);
   const workdir = join(root, "work with 'quotes'");
@@ -512,7 +521,72 @@ describe("lane-control launch", () => {
     expect(readFileSync(join(f.root, "codex-path"), "utf8").startsWith(`${f.binDir}:`)).toBe(true);
   });
 
-  test("invalid agy and codex model specifications create no pane", async () => {
+  test("omp launches Linux binary with model, thinking, cwd, yolo approval, and brief prompt via dori adopt", async () => {
+    const f = createFixture({ herdrAgent: "omp", herdrStatus: "working" });
+    const out: string[] = [];
+    const code = await runLaunch({
+      key: "fixture",
+      title: "omp-lane",
+      brief: f.brief,
+      workdir: f.workdir,
+      doneFile: "done.json",
+      thread: "thread-omp",
+      model: "omp:opencode-go/deepseek-v4.1-flash:low",
+      env: f.env,
+      out: (l) => out.push(l),
+      err: (l) => out.push(l),
+    });
+
+    expect(code).toBe(0);
+    expect(out).toContain("STARTUP_OK fixture w5Q:p1 agent_status=working");
+    const argv = readFileSync(join(f.root, "omp-argv"), "utf8").trimEnd().split("\n");
+    expect(argv.slice(0, 8)).toEqual([
+      "--model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--thinking",
+      "low",
+      "--cwd",
+      f.workdir,
+      "--approval-mode",
+      "yolo",
+    ]);
+    expect(argv).toHaveLength(9);
+    expect(argv[8]).toContain(join(f.workdir, "brief-fixture.md"));
+    expect(readFileSync(join(f.root, "omp-path"), "utf8").startsWith(`${f.binDir}:`)).toBe(true);
+  });
+
+  test("omp setup, login-required, and blocked screens exit 3 without sending keys", async () => {
+    for (const scenario of [
+      {
+        screen: "Setup step 1 of 2\nChoose composer shape\nUp/Down select · Enter confirm · Esc skip · Ctrl+C exit setup",
+        status: "idle",
+      },
+      { screen: "No models available. Set API keys in environment variables.", status: "idle" },
+      { screen: " π > ◔ model\n╰─", status: "blocked" },
+    ]) {
+      const f = createFixture({ herdrAgent: "omp", herdrStatus: scenario.status });
+      const out: string[] = [];
+      const code = await runLaunch({
+        key: "fixture",
+        title: "omp blocked",
+        brief: f.brief,
+        workdir: f.workdir,
+        doneFile: "done.json",
+        thread: "t1",
+        model: "omp:opencode-go/deepseek-v4.1-flash:low",
+        env: { ...f.env, FIXTURE_SCREEN: scenario.screen },
+        pollIntervalMs: 1,
+        sleep: async () => {},
+        out: (l) => out.push(l),
+        err: (l) => out.push(l),
+      });
+      expect({ screen: scenario.screen, code }).toEqual({ screen: scenario.screen, code: 3 });
+      expect(out.some((l) => l.startsWith("STARTUP_BLOCKED"))).toBe(true);
+      expect(existsSync(join(f.root, "keys-sent"))).toBe(false);
+    }
+  });
+
+  test("invalid agy, codex, and omp model specifications create no pane", async () => {
     const f = createFixture();
     for (const model of [
       "agy:missing-effort",
@@ -521,6 +595,10 @@ describe("lane-control launch", () => {
       "agy:model:extra:high",
       "codex:",
       "codex:model:invalid",
+      "omp:",
+      "omp:model",
+      "omp:opencode-go/model:bogus",
+      "omp:opencode-go/model:extra:high",
     ]) {
       const code = await runLaunch({
         key: "fixture",

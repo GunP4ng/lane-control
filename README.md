@@ -1,6 +1,6 @@
 # lane-control
 
-하네스 중립 `herdr` lane 제어 도구입니다. `omo`, `agy`, `codex` CLI를 하나의 인터페이스(`launch` / `send` / `status` / `close`)로 제어합니다.
+하네스 중립 `herdr` lane 제어 도구입니다. `omo`, `agy`, `codex`, `omp` CLI를 하나의 인터페이스(`launch` / `send` / `status` / `close`)로 제어합니다.
 
 ## 원칙
 
@@ -37,6 +37,7 @@ src/
     omo.ts              # omo 어댑터
     agy.ts              # agy 어댑터
     codex.ts            # codex 어댑터
+    omp.ts              # omp 어댑터
 ```
 
 ### 어댑터 표
@@ -46,6 +47,7 @@ src/
 | `omo` | `<provider>/<model>[:<effort>]` 또는 `omo:<model>[:<effort>]` (`low\|medium\|high\|xhigh`) | 공식 `DORI_GATED=1 dori launch --model <model>` 직접 호출 | effort 접미사가 있으면 `shift+tab`으로 최대 6회 순환해 하단 푸터 확인 (실패 시 exit 5) | `~/.omo/agent/sessions/--<cwd>--/*.jsonl`의 `role:"user"` 마커 + `❯` 입력창 비어 있음 + `Goal paused` 아님 |
 | `agy` | `agy:<model>:<effort>` (`low\|medium\|high\|xhigh\|max`) | `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `agy --model ... --effort ... --settings <세션 전용 권한> --dangerously-skip-permissions -i <프롬프트>` (항상 전체 권한, 기존 `settings.json` 미수정) | `herdr pane get` 폴링 (`working\|idle\|done`); 화면에 `Do you trust the contents of this project?`가 뜨면 경로가 `cwd`와 정확히 같고 `Yes`가 선택된 경우에만 Enter 1회 후 재확인, 그 외 `blocked`는 exit 3 | `$ANTIGRAVITY_CLI_CONFIG_DIR/brain/<agent_session>/.system_generated/logs/transcript.jsonl`의 `USER_INPUT` 마커 + 입력창 비어 있음(`Auto mode:` 플레이스홀더 허용) |
 | `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> --dangerously-bypass-approvals-and-sandbox <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`codex:working\|idle\|done`); 정확한 `cwd` 신뢰 창만 1회 승인, 로그인 필요/Daybreak 불일치/`blocked` 시 exit 3 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
+| `omp` | `omp:<provider>/<model>[:<effort>]` (`off\|minimal\|low\|medium\|high\|xhigh\|max\|persistent\|auto`) | WSL Linux용 `omp` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부, `LANE_OMP_BIN` 재정의) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → 절대 경로 `omp --model <provider/model> [--thinking <effort>] --cwd <cwd> --approval-mode yolo <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`omp:working\|idle\|done`); 첫 실행 설정(`Setup step N of M`), 로그인/API 키 필요, 신뢰 창, `blocked` 시 exit 3 | `$PI_CODING_AGENT_DIR/sessions` 또는 `~/.omp/agent/sessions`의 세션 JSONL에서 해당 `cwd` `session` 헤더의 `type:"message"` 사용자 마커 + `╰─` 입력창 비어 있음(`Ask anything...` 플레이스홀더 허용) |
 
 `omo` 시작이 `STARTUP_NO_GOAL`(exit 3)로 끝나도, 출력에 나온 같은 pane이 현재 `pi`/`omo`의 `working` 상태이고 신뢰 창이 없으면 effort 설정·검증을 계속합니다. 목표 표시만으로 정상 작업을 거부하지 않습니다. 다른 시작 실패나 `blocked`/비작업 상태는 기존 실패로 남고, 요청한 effort를 푸터에서 확인하지 못하면 exit 5로 끝납니다.
 
@@ -86,7 +88,7 @@ codex login status   # 로그인 확인 (계정 전환·자동 로그인은 하�
 
 ## 사용 예
 
-### 1) lane 띄우기 (`omo` · `agy` · `codex` 각 한 줄)
+### 1) lane 띄우기 (`omo` · `agy` · `codex` · `omp` 각 한 줄)
 
 ```bash
 # omo
@@ -97,9 +99,12 @@ lane-control launch my-agy "agy task" brief.md /path/to/work done.json none agy:
 
 # codex (어댑터가 --dangerously-bypass-approvals-and-sandbox를 항상 추가)
 lane-control launch my-codex "codex task" brief.md /path/to/work done.json none codex:gpt-6-sol:low
+
+# omp (어댑터가 --approval-mode yolo를 항상 추가)
+lane-control launch my-omp "omp task" brief.md /path/to/work done.json none omp:opencode-go/deepseek-v4.1-flash:low
 ```
 
-`agy`와 `codex`는 위 명령으로 전체 권한을 사용합니다. `agy`의 폴더 신뢰 창은 이 옵션을 사용해도 표시될 수 있으며, 기존과 같이 정확한 `cwd`와 선택된 `Yes`를 확인한 뒤 한 번 승인합니다.
+`agy`와 `codex`, `omp`는 위 명령으로 전체 권한을 사용합니다. `agy`의 폴더 신뢰 창은 이 옵션을 사용해도 표시될 수 있으며, 기존과 같이 정확한 `cwd`와 선택된 `Yes`를 확인한 뒤 한 번 승인합니다.
 
 선택적 `brief-gate` 훅을 붙이려면 `--brief-gate` 또는 `LANE_BRIEF_GATE_CMD`를 넘깁니다(`LANE_BRIEF_GATE=0` 또는 `--no-brief-gate`로 건너뜀).
 

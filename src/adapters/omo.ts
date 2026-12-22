@@ -88,7 +88,7 @@ export const omoAdapter: HarnessAdapter = {
   herdrAgents: ["pi", "omo"],
 
   parseModel(raw: string): ParsedModel | null {
-    if (raw.startsWith("agy:") || raw.startsWith("codex:")) return null;
+    if (raw.startsWith("agy:") || raw.startsWith("codex:") || raw.startsWith("omp:")) return null;
     const stripped = raw.startsWith("omo:") ? raw.slice("omo:".length) : raw;
     if (!stripped) {
       throw new ModelSpecError("LAUNCH_REFUSED expected omo:<model>[:<effort>]");

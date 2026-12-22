@@ -74,6 +74,12 @@ function promptOptions(harness: HarnessName): PromptParseOptions {
       placeholders: [/^Auto mode:/i, /^Ask anything/i, /^Type a message/i],
     };
   }
+  if (harness === "omp") {
+    return {
+      prefixes: ["╰─", "╰"],
+      placeholders: [/^[─━╭╮╰╯│]+$/, /^Ask anything/i, /^Type a message/i],
+    };
+  }
   return {
     prefixes: ["›", "❯"],
     placeholders: [/^Ask Codex\b/i, /^Explain this codebase/i, /^Use \/skills/i],
