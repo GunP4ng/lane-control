@@ -555,13 +555,23 @@ describe("lane-control launch", () => {
     expect(readFileSync(join(f.root, "omp-path"), "utf8").startsWith(`${f.binDir}:`)).toBe(true);
   });
 
-  test("omp setup, login-required, and blocked screens exit 3 without sending keys", async () => {
+  test("omp setup, API-key, login-required, and blocked screens exit 3 without sending keys", async () => {
     for (const scenario of [
       {
         screen: "Setup step 1 of 2\nChoose composer shape\nUp/Down select · Enter confirm · Esc skip · Ctrl+C exit setup",
         status: "idle",
       },
       { screen: "No models available. Set API keys in environment variables.", status: "idle" },
+      {
+        screen: [
+          " Error: No API key found for opencode-go.",
+          "",
+          " Use /login, set an API key environment variable, or create /home/gunp4ng/.omp/agent/agent.db",
+        ].join("\n"),
+        status: "idle",
+      },
+      { screen: "No API key for anthropic.", status: "idle" },
+      { screen: "No API key available for provider.", status: "idle" },
       { screen: " π > ◔ model\n╰─", status: "blocked" },
     ]) {
       const f = createFixture({ herdrAgent: "omp", herdrStatus: scenario.status });
@@ -583,6 +593,48 @@ describe("lane-control launch", () => {
       expect({ screen: scenario.screen, code }).toEqual({ screen: scenario.screen, code: 3 });
       expect(out.some((l) => l.startsWith("STARTUP_BLOCKED"))).toBe(true);
       expect(existsSync(join(f.root, "keys-sent"))).toBe(false);
+    }
+  });
+
+  test("omp readiness infers working from the screen spinner while idle without a spinner stays idle", async () => {
+    const scenarios = [
+      {
+        name: "working spinner",
+        screen: [
+          "  ⎋ Inspecting PE info and seed branch disassembly                             📋 SEED: Execute hvb-seed-omp2 lane brief",
+          " ⠸ 29s > ◒ DeepSeek V4.1 Flash 1214 > 📁 ~/working/hvb-seed-omp2-20261222 > $0.01 ▶──7%────────────┃──────────1M─",
+          "╰─",
+        ].join("\n"),
+        expected: "agent_status=working",
+      },
+      {
+        name: "spinner-free idle",
+        screen: [
+          " π > ◔ DeepSeek V4.1 Flash 1214 > 📁 ~/working/hvb-seed-omp2-20261222 > $0.01 ▶──7%────────────┃──────────1M─",
+          "╰─",
+        ].join("\n"),
+        expected: "agent_status=idle",
+      },
+    ] as const;
+
+    for (const scenario of scenarios) {
+      const f = createFixture({ herdrAgent: "omp", herdrStatus: "idle" });
+      const out: string[] = [];
+      const code = await runLaunch({
+        key: "fixture",
+        title: "omp readiness",
+        brief: f.brief,
+        workdir: f.workdir,
+        doneFile: "done.json",
+        thread: "t1",
+        model: "omp:opencode-go/deepseek-v4.1-flash:low",
+        env: { ...f.env, FIXTURE_SCREEN: scenario.screen },
+        sleep: async () => {},
+        out: (l) => out.push(l),
+        err: (l) => out.push(l),
+      });
+      expect({ scenario: scenario.name, code }).toEqual({ scenario: scenario.name, code: 0 });
+      expect(out).toContain(`STARTUP_OK fixture w5Q:p1 ${scenario.expected}`);
     }
   });
 

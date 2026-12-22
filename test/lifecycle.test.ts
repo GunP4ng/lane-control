@@ -14,7 +14,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(opts?: { readonly herdrAgent?: string }) {
   const root = mkdtempSync(join(tmpdir(), "lane-lifecycle-"));
   roots.push(root);
   const state = join(root, "registry");
@@ -30,6 +30,11 @@ set -euo pipefail
 state() {
   awk -F= -v p="$1" '$1 == p { print $2; exit }' "$FAKE_HERDR_STATES"
 }
+agent="\${FAKE_HERDR_AGENT:-pi}"
+if [[ "\${1:-} \${2:-}" = "pane read" ]]; then
+  if [[ -f "\${FAKE_HERDR_SCREEN_FILE:-}" ]]; then cat -- "$FAKE_HERDR_SCREEN_FILE"; exit 0; fi
+  exit 1
+fi
 if [[ "\${1:-} \${2:-}" = "pane process-info" ]]; then
   s=$(state "\${4:-}")
   case "$s" in
@@ -42,7 +47,7 @@ fi
 if [[ "\${1:-} \${2:-}" = "pane get" ]]; then
   s=$(state "\${3:-}")
   case "$s" in
-    working|idle|blocked|done) printf '{"result":{"pane":{"pane_id":"%s","cwd":"%s","agent":"pi","agent_status":"%s"}}}\n' "\${3:-}" "$FAKE_HERDR_CWD" "$s" ;;
+    working|idle|blocked|done) printf '{"result":{"pane":{"pane_id":"%s","cwd":"%s","agent":"%s","agent_status":"%s"}}}\n' "\${3:-}" "$FAKE_HERDR_CWD" "$agent" "$s" ;;
     *) exit 1 ;;
   esac
   exit 0
@@ -55,6 +60,8 @@ exit 1
     DORI_SCRIPTS_DIR: scripts, LANE_HOST: "local", LANE_IN_REMOTE: "",
     PATH: `${join(root, ".local/bin")}:${process.env.PATH ?? ""}`,
     FAKE_HERDR_STATES: paneStates, FAKE_HERDR_CWD: root,
+    FAKE_HERDR_AGENT: opts?.herdrAgent ?? "pi",
+    FAKE_HERDR_SCREEN_FILE: join(root, "pane-screen.txt"),
   };
   const lane = (key: string, done: string, status = "working") => {
     const path = join(state, "lanes", `${key}.json`);
@@ -334,6 +341,41 @@ exec bash -s
   expect(existsSync(join(local.root, "done.json"))).toBe(false);
   const after = await cli(["status", "remote"], env);
   expect(after.stdout).toContain("remote\tdori=closed\tpane=missing\tmismatch=no\tdone=live");
+});
+
+test("status reads an omp screen spinner when herdr says idle and keeps spinner-free idle as idle", async () => {
+  const f = fixture({ herdrAgent: "omp" });
+  const record = f.lane("omp-busy", 'command ["true"]', "working");
+  attachPane(record, "w1:p1");
+  writeFileSync(f.paneStates, "w1:p1=idle\n");
+  const screenFile = join(f.root, "pane-screen.txt");
+
+  writeFileSync(
+    screenFile,
+    [
+      "  ⎋ Inspecting PE info and seed branch disassembly                             📋 SEED: Execute hvb-seed-omp2 lane brief",
+      " ⠸ 29s > ◒ DeepSeek V4.1 Flash 1214 > 📁 ~/working/hvb-seed-omp2-20261222 > $0.01 ▶──7%────────────┃──────────1M─",
+      "╰─",
+    ].join("\n"),
+  );
+  const busy = await cli(["status", "omp-busy"], f.env);
+  expect(busy.code).toBe(0);
+  expect(busy.stdout).toContain(
+    "omp-busy\tdori=working\tpane=working\tmismatch=no\tdone=live",
+  );
+
+  writeFileSync(
+    screenFile,
+    [
+      " π > ◔ DeepSeek V4.1 Flash 1214 > 📁 ~/working/hvb-seed-omp2-20261222 > $0.01 ▶──7%────────────┃──────────1M─",
+      "╰─",
+    ].join("\n"),
+  );
+  const idle = await cli(["status", "omp-busy"], f.env);
+  expect(idle.code).toBe(0);
+  expect(idle.stdout).toContain(
+    "omp-busy\tdori=working\tpane=idle\tmismatch=no\tdone=live",
+  );
 });
 
 test("status prints actual pane state beside dori status and marks mismatches", async () => {

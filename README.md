@@ -47,9 +47,21 @@ src/
 | `omo` | `<provider>/<model>[:<effort>]` 또는 `omo:<model>[:<effort>]` (`low\|medium\|high\|xhigh`) | 공식 `DORI_GATED=1 dori launch --model <model>` 직접 호출 | effort 접미사가 있으면 `shift+tab`으로 최대 6회 순환해 하단 푸터 확인 (실패 시 exit 5) | `~/.omo/agent/sessions/--<cwd>--/*.jsonl`의 `role:"user"` 마커 + `❯` 입력창 비어 있음 + `Goal paused` 아님 |
 | `agy` | `agy:<model>:<effort>` (`low\|medium\|high\|xhigh\|max`) | `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `agy --model ... --effort ... --settings <세션 전용 권한> --dangerously-skip-permissions -i <프롬프트>` (항상 전체 권한, 기존 `settings.json` 미수정) | `herdr pane get` 폴링 (`working\|idle\|done`); 화면에 `Do you trust the contents of this project?`가 뜨면 경로가 `cwd`와 정확히 같고 `Yes`가 선택된 경우에만 Enter 1회 후 재확인, 그 외 `blocked`는 exit 3 | `$ANTIGRAVITY_CLI_CONFIG_DIR/brain/<agent_session>/.system_generated/logs/transcript.jsonl`의 `USER_INPUT` 마커 + 입력창 비어 있음(`Auto mode:` 플레이스홀더 허용) |
 | `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> --dangerously-bypass-approvals-and-sandbox <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`codex:working\|idle\|done`); 정확한 `cwd` 신뢰 창만 1회 승인, 로그인 필요/Daybreak 불일치/`blocked` 시 exit 3 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
-| `omp` | `omp:<provider>/<model>[:<effort>]` (`off\|minimal\|low\|medium\|high\|xhigh\|max\|persistent\|auto`) | WSL Linux용 `omp` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부, `LANE_OMP_BIN` 재정의) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → 절대 경로 `omp --model <provider/model> [--thinking <effort>] --cwd <cwd> --approval-mode yolo <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`omp:working\|idle\|done`); 첫 실행 설정(`Setup step N of M`), 로그인/API 키 필요, 신뢰 창, `blocked` 시 exit 3 | `$PI_CODING_AGENT_DIR/sessions` 또는 `~/.omp/agent/sessions`의 세션 JSONL에서 해당 `cwd` `session` 헤더의 `type:"message"` 사용자 마커 + `╰─` 입력창 비어 있음(`Ask anything...` 플레이스홀더 허용) |
+| `omp` | `omp:<provider>/<model>[:<effort>]` (`off\|minimal\|low\|medium\|high\|xhigh\|max\|persistent\|auto`) | WSL Linux용 `omp` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부, `LANE_OMP_BIN` 재정의) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → 절대 경로 `omp --model <provider/model> [--thinking <effort>] --cwd <cwd> --approval-mode yolo <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`omp:working\|idle\|done`); `agent_status=idle`이어도 화면 아래 점자 스피너+경과 시간(`⠸ 29s >`)이 보이면 `working`; 첫 실행 설정(`Setup step N of M`), 로그인/API 키 필요, 신뢰 창, `blocked` 시 exit 3 | `$PI_CODING_AGENT_DIR/sessions` 또는 `~/.omp/agent/sessions`의 세션 JSONL에서 해당 `cwd` `session` 헤더의 `type:"message"` 사용자 마커 + `╰─` 입력창 비어 있음(`Ask anything...` 플레이스홀더 허용) |
 
 `omo` 시작이 `STARTUP_NO_GOAL`(exit 3)로 끝나도, 출력에 나온 같은 pane이 현재 `pi`/`omo`의 `working` 상태이고 신뢰 창이 없으면 effort 설정·검증을 계속합니다. 목표 표시만으로 정상 작업을 거부하지 않습니다. 다른 시작 실패나 `blocked`/비작업 상태는 기존 실패로 남고, 요청한 effort를 푸터에서 확인하지 못하면 exit 5로 끝납니다.
+
+### omp 자격 증명 준비
+
+omp는 API 키 없이 시작하면 `No API key found for ...` 화면에서 `STARTUP_BLOCKED`(exit 3)로 멈춥니다. API 키는 `omp auth import <파일>`로 등록합니다. 파일은 다음 JSON 형식이어야 합니다.
+
+```json
+{"version":1,"credentials":[{"provider":"<이름>","credential":{"type":"api_key","key":"<키>"}}]}
+```
+
+가져오기 파일은 먼저 `chmod 600 <파일>`로 소유자만 읽게 하고, `omp auth import <파일>` 뒤에는 삭제하세요. 실제 키 값은 이 문서·브리프·저장소에 남기지 않습니다.
+
+OAuth 로그인은 다른 프로그램과 공유하지 마세요. 같은 갱신 토큰을 두 곳에서 쓰면 서로 무효화됩니다.
 
 ## 설치
 
