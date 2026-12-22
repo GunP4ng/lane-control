@@ -148,13 +148,22 @@ function findOmpSessionMatch(
   return null;
 }
 
+const OMP_WORKING_STATUS_LINE =
+  /^[ \t]*[\u2800-\u28FF][ \t]+\d+(?:\.\d+)?(?:ms|s|m|h|d)(?:[ \t]*\d+(?:\.\d+)?(?:ms|s|m|h|d))*[ \t]*(?:>|·)/m;
+
+export function resolveOmpAgentStatus(agent: string, status: string, rawScreen: string): string {
+  return agent === "omp" && status === "idle" && OMP_WORKING_STATUS_LINE.test(stripAnsi(rawScreen))
+    ? "working"
+    : status;
+}
+
 function detectOmpFatalScreen(rawScreen: string): string | null {
   const clean = stripAnsi(rawScreen);
   if (/Setup step \d+ of \d+|exit setup/i.test(clean)) {
     return "omp first-run setup is not complete";
   }
   if (
-    /No models available\. (?:Set API keys|Use --model)|Sign in with \/login|Add an API key in config to sign in|No API key (?:for|available)|Set [A-Z0-9_]+ to sign in/i.test(
+    /No models available\. (?:Set API keys|Use --model)|Sign in with \/login|Add an API key in config to sign in|No API key (?:found for|for|available)|Set [A-Z0-9_]+ to sign in/i.test(
       clean,
     )
   ) {
@@ -280,17 +289,21 @@ export const ompAdapter: HarnessAdapter = {
       const info = await herdrPaneGet(ctx.runner, ctx.paneId, ctx.env);
       const agent = info?.agent ?? "null";
       const status = info?.agentStatus ?? "null";
-      lastStatus = status;
+      const effectiveStatus = resolveOmpAgentStatus(agent, status, screen);
+      lastStatus = effectiveStatus;
 
-      if (agent === "omp" && (status === "working" || status === "idle" || status === "done")) {
+      if (
+        agent === "omp" &&
+        (effectiveStatus === "working" || effectiveStatus === "idle" || effectiveStatus === "done")
+      ) {
         return {
           ok: true,
           exitCode: 0,
-          message: `STARTUP_OK ${ctx.key} ${ctx.paneId} agent_status=${status}`,
+          message: `STARTUP_OK ${ctx.key} ${ctx.paneId} agent_status=${effectiveStatus}`,
           approvedTrust: approved,
         };
       }
-      if (agent === "omp" && status === "blocked") {
+      if (agent === "omp" && effectiveStatus === "blocked") {
         if (approved && postApproveGrace > 0) {
           postApproveGrace--;
           await sleep(Math.min(pollMs, 200));

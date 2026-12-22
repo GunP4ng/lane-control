@@ -1,4 +1,5 @@
-import { herdrPaneGet } from "../exec.ts";
+import { resolveOmpAgentStatus } from "../adapters/omp.ts";
+import { herdrPaneGet, herdrPaneRead } from "../exec.ts";
 import type { Runner } from "../types.ts";
 
 export type PaneState = "missing" | "shell" | "working" | "idle" | "blocked" | "done" | "unknown";
@@ -61,6 +62,15 @@ export async function inspectPaneState(
   if (!pane) return "unknown";
   const status = pane.agentStatus;
   if (status === "working" || status === "idle" || status === "blocked" || status === "done") {
+    if (pane.agent === "omp" && status === "idle") {
+      let screen = "";
+      try {
+        screen = await herdrPaneRead(runner, paneId, env);
+      } catch {
+        screen = "";
+      }
+      if (resolveOmpAgentStatus(pane.agent, status, screen) === "working") return "working";
+    }
     return status;
   }
   return "unknown";
