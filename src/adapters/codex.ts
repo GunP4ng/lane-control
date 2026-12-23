@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defaultLanePrompt, homeDir, resolveLinuxBinary } from "../config.ts";
-import { herdrPaneGet, herdrPaneRead, herdrPaneSendKeys } from "../exec.ts";
+import { paneGet, paneRead, paneSendKeys } from "../runtime.ts";
 import { evaluateTrustDialog, parsePromptScreen, stripAnsi } from "../screen.ts";
 import {
   type DeliveryContext,
@@ -236,7 +236,7 @@ export const codexAdapter: HarnessAdapter = {
     for (let attempt = 0; ; attempt++) {
       let screen = "";
       try {
-        screen = await herdrPaneRead(ctx.runner, ctx.paneId, ctx.env);
+        screen = await paneRead(ctx.runner, ctx.paneId, ctx.env);
       } catch {
         screen = "";
       }
@@ -261,7 +261,7 @@ export const codexAdapter: HarnessAdapter = {
           }
           if (trust.kind === "approve") {
             if (!approved) {
-              await herdrPaneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
+              await paneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
               approved = true;
               postApproveGrace = 5;
               await sleep(Math.min(pollMs, 200));
@@ -281,7 +281,7 @@ export const codexAdapter: HarnessAdapter = {
         }
       }
 
-      const info = await herdrPaneGet(ctx.runner, ctx.paneId, ctx.env);
+      const info = await paneGet(ctx.runner, ctx.paneId, ctx.env);
       const agent = info?.agent ?? "null";
       const status = info?.agentStatus ?? "null";
       lastStatus = status;

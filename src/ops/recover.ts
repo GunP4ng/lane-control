@@ -1,7 +1,8 @@
 import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homeDir } from "../config.ts";
-import { defaultRunner, herdrPaneRun } from "../exec.ts";
+import { defaultRunner } from "../exec.ts";
+import { paneRun } from "../runtime.ts";
 import type { Runner } from "../types.ts";
 import { recoverLane, type LaneRecoveryOutcome } from "./recover-lane.ts";
 import { notifyLead, readLeadPane, reportToDori } from "./recover-report.ts";
@@ -92,16 +93,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
     emit(`BEGIN boot=${bootId} log=${logPath}`);
 
     const gatedEnv: Record<string, string | undefined> = { ...env, HERDR_GATED: "1" };
-    const serverReady = await waitForHerdrServer(
-      runner,
-      gatedEnv,
-      sleep,
-      opts.serverWaitAttempts ?? 60,
-    );
-    if (!serverReady) {
-      emit("SERVER_NOT_READY");
-      return 1;
-    }
+    let herdrReady: boolean | undefined;
 
     const leadPane = readLeadPane(env);
     const doriCli = join(
@@ -126,9 +118,19 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
         emit(`SKIP key=${key} status=${record.status}`);
         continue;
       }
-      if (record.runtime !== "herdr") {
+      if (record.runtime !== "herdr" && record.runtime !== "hc") {
         emit(`SKIP key=${key} runtime=${record.runtime}`);
         continue;
+      }
+      if (record.runtime === "herdr") {
+        herdrReady ??= await waitForHerdrServer(
+          runner, gatedEnv, sleep, opts.serverWaitAttempts ?? 60,
+        );
+        if (!herdrReady) {
+          emit(`SERVER_NOT_READY runtime=herdr key=${key}`);
+          failures++;
+          continue;
+        }
       }
       const previousFailures = bootFailureCount(stateDir, bootId, key);
       if (previousFailures >= maxFailures) {
@@ -137,7 +139,13 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
         continue;
       }
 
-      const prepared = await prepareLane(record, { runner, env: gatedEnv });
+      let prepared;
+      try {
+        prepared = await prepareLane(record, { runner, env: gatedEnv });
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        prepared = { kind: "failed", line: `FAILED key=${key} terminal-not-ready`, reason: "terminal-not-ready" } as const;
+      }
       if (prepared.kind === "skip") {
         emit(prepared.line);
         continue;
@@ -155,7 +163,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
       emit(`START key=${key} pane=${prepared.paneId} session=${prepared.session}`);
       let outcome: LaneRecoveryOutcome | undefined;
       try {
-        await herdrPaneRun(runner, prepared.paneId, prepared.startCommand, gatedEnv);
+        await paneRun(runner, prepared.paneId, prepared.startCommand, gatedEnv);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
         outcome = { ok: false, reason: "start_failed", status: "unknown" };

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defaultLanePrompt, extractDoriCliFromBrief, homeDir } from "../config.ts";
-import { herdrPaneGet, herdrPaneRead, herdrPaneSendKeys } from "../exec.ts";
+import { paneGet, paneRead, paneSendKeys } from "../runtime.ts";
 import { evaluateTrustDialog, parsePromptScreen, stripAnsi } from "../screen.ts";
 import {
   type DeliveryContext,
@@ -150,7 +150,7 @@ export const agyAdapter: HarnessAdapter = {
         "-i",
         defaultLanePrompt(ctx.key, ctx.briefPath),
       ],
-      startupHint: `AGY_TRUST ${ctx.key}: inspect herdr pane read ${"{pane}"} --source visible; approve only the named cwd and requested commands. Do not press Escape at the trust dialog.`,
+      startupHint: `AGY_TRUST ${ctx.key}: inspect ${ctx.env.DORI_RUNTIME === "hc" ? "hc read {pane}" : "herdr pane read {pane} --source visible"}; approve only the named cwd and requested commands. Do not press Escape at the trust dialog.`,
     };
   },
 
@@ -166,7 +166,7 @@ export const agyAdapter: HarnessAdapter = {
       if (ctx.autoApproveTrust) {
         let screen = "";
         try {
-          screen = await herdrPaneRead(ctx.runner, ctx.paneId, ctx.env);
+          screen = await paneRead(ctx.runner, ctx.paneId, ctx.env);
         } catch {
           screen = "";
         }
@@ -181,7 +181,7 @@ export const agyAdapter: HarnessAdapter = {
           }
           if (trust.kind === "approve") {
             if (!approved) {
-              await herdrPaneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
+              await paneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
               approved = true;
               postApproveGrace = 5;
               await sleep(Math.min(pollMs, 200));
@@ -201,7 +201,7 @@ export const agyAdapter: HarnessAdapter = {
         }
       }
 
-      const info = await herdrPaneGet(ctx.runner, ctx.paneId, ctx.env);
+      const info = await paneGet(ctx.runner, ctx.paneId, ctx.env);
       const agent = info?.agent ?? "null";
       const status = info?.agentStatus ?? "null";
       lastStatus = status;

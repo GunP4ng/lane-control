@@ -31,7 +31,8 @@ esac
 [[ -z "$FORCE_AMEND" || -z "$ANSWER" ]] || fail '--force-amend requires an amendment'
 [[ $# = 2 ]] || fail 'usage: lane-send [--answer] <pane> <instruction-file>'
 PANE=$1; MSG=$2
-[[ $PANE =~ ^w[A-Za-z0-9]+:p[A-Za-z0-9]+$ ]] || fail "not a herdr pane id: $PANE"
+PANE=${PANE#herdr:}
+[[ $PANE =~ ^w[A-Za-z0-9]+:p[A-Za-z0-9]+$ || $PANE =~ ^hc:t[0-9a-z]+$ ]] || fail "not a herdr pane id or hc address: $PANE"
 [[ -s "$MSG" ]] || fail "empty or missing instruction file: $MSG"
 {
   IFS= read -r GAP
@@ -78,7 +79,10 @@ lanes = []
 for record in (state / "lanes").glob("*.json"):
     lane = json.loads(record.read_bytes())
     ref = lane.get("sessionRef", {})
-    if (ref.get("id", lane.get("pane")) == pane
+    address = ref.get("id", lane.get("pane", ""))
+    if ref.get("runtime") == "hc" and not address.startswith("hc:"):
+        address = "hc:" + address
+    if (address == pane
             and not lane.get("closedAt") and lane.get("status") != "closed"):
         lanes.append(lane)
 if len(lanes) != 1:

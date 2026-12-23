@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveAdapterForModel } from "../adapters/index.ts";
 import { homeDir, readDoriConfig } from "../config.ts";
@@ -8,16 +8,21 @@ import {
   buildShellCommand,
   checkRemoteHealth,
   defaultRunner,
-  herdrPaneGet,
-  herdrPaneRead,
-  herdrPaneRun,
-  herdrTabCreate,
   isRemoteDesktop,
   normalizePaneId,
   runRemoteBash,
   shellQuote,
   validateLaneHost,
 } from "../exec.ts";
+import {
+  isHcPane,
+  newLaneRuntime,
+  paneGet,
+  paneRead,
+  paneRun,
+  terminalCreate,
+  type LaneRuntime,
+} from "../runtime.ts";
 import { evaluateTrustDialog } from "../screen.ts";
 import { ModelSpecError, type Runner } from "../types.ts";
 
@@ -69,8 +74,30 @@ function parsePaneFromDoriSync(syncOutput: string, key: string): string {
 }
 
 function parsePaneFromLaunchOut(out: string): string {
-  const match = /^LAUNCHED \S+ pane=(\S+)/m.exec(out);
+  const match = /^LAUNCHED \S+ (?:pane|session)=(\S+)/m.exec(out);
   return match?.[1] ?? "";
+}
+
+function launchPaneAddress(raw: string, runtime: LaneRuntime): string {
+  const pane = normalizePaneId(raw);
+  return runtime === "hc" && /^t[0-9a-z]+$/.test(pane) ? `hc:${pane}` : pane;
+}
+
+function doriLaunchEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  runtime: LaneRuntime,
+): Record<string, string | undefined> {
+  const forced = { ...env, DORI_RUNTIME: runtime, DORI_LANE_RUNTIME: runtime, DORI_GATED: "1", HERDR_GATED: "1" };
+  const configPath = env.DORI_CONFIG ?? join(homeDir(env), ".dori", "config.json");
+  if (!existsSync(configPath)) return forced;
+  const config: Record<string, unknown> = JSON.parse(readFileSync(configPath, "utf8"));
+  if (config.laneRuntime === undefined || config.laneRuntime === runtime) return forced;
+  // Installed dori gives config.laneRuntime priority and does not read DORI_LANE_RUNTIME.
+  // Keep the copy beside the original: dori uses the config's directory as its token home.
+  // Retain it because a launched shell may inherit DORI_CONFIG.
+  const launchConfig = join(dirname(configPath), `.lane-control-${randomBytes(16).toString("hex")}.json`);
+  writeFileSync(launchConfig, JSON.stringify({ ...config, laneRuntime: runtime }), { mode: 0o600, flag: "wx" });
+  return { ...forced, DORI_CONFIG: resolve(launchConfig) };
 }
 
 function cliEntrypointPath(): string {
@@ -90,8 +117,10 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   const out = opts.out ?? ((line: string) => console.log(line));
   const err = opts.err ?? ((line: string) => console.error(line));
 
+  let runtime: LaneRuntime;
   try {
     validateLaneHost(env.LANE_HOST);
+    runtime = newLaneRuntime(env);
   } catch (e) {
     err(e instanceof Error ? e.message : String(e));
     return 2;
@@ -162,6 +191,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
       "umask 077",
       'NODE_BIN=$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1 || true)',
       'export PATH="${NODE_BIN:+$NODE_BIN:}$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1 LANE_HOST=local',
+      `export LANE_RUNTIME=${runtime}`,
       `mkdir -p -- ${shellQuote(opts.workdir)}`,
       `base64 -d > ${shellQuote(remoteBrief)} <<'${delim}'`,
       fullBytes.toString("base64"),
@@ -189,7 +219,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     writeFileSync(targetBrief, stagedBytes, { mode: 0o600 });
   }
 
-  const gatedEnv = { ...env, DORI_GATED: "1", HERDR_GATED: "1" };
+  const gatedEnv = doriLaunchEnv(env, runtime);
   const autoApproveTrust =
     opts.autoApproveTrust !== undefined
       ? opts.autoApproveTrust
@@ -228,27 +258,30 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     );
     if (doriRes.stdout.trimEnd()) out(doriRes.stdout.trimEnd());
     if (doriRes.stderr.trimEnd()) err(doriRes.stderr.trimEnd());
-    let pane = parsePaneFromLaunchOut(doriRes.stdout);
+    const launchedPane = parsePaneFromLaunchOut(doriRes.stdout);
+    let pane = launchPaneAddress(launchedPane, runtime);
     if (doriRes.code !== 0) {
       out(`DORI_LAUNCH_EXIT=${doriRes.code}`);
       const missingGoal = doriRes.code === 3 && pane && doriRes.stdout.split(/\r?\n/).some(
-        (line) => line.startsWith(`STARTUP_NO_GOAL ${opts.key} ${pane}:`),
+        (line) => [launchedPane, pane, normalizePaneId(launchedPane), pane.replace(/^hc:/, "")].some(
+          (address) => line.startsWith(`STARTUP_NO_GOAL ${opts.key} ${address}:`),
+        ),
       );
       if (!missingGoal) return doriRes.code;
 
       const paneId = normalizePaneId(pane);
-      const info = await herdrPaneGet(runner, paneId, gatedEnv);
+      const info = await paneGet(runner, paneId, gatedEnv);
       if (!info || !adapter.herdrAgents.includes(info.agent ?? "") || info.agentStatus !== "working") {
         return doriRes.code;
       }
-      const screen = await herdrPaneRead(runner, paneId, gatedEnv);
+      const screen = await paneRead(runner, paneId, gatedEnv);
       if (evaluateTrustDialog(screen, cwd).kind !== "none") return doriRes.code;
       out(`STARTUP_WORKING ${opts.key} ${pane} goal not visible; checking readiness`);
     }
 
     if (!pane) {
       const sync = await runner(["dori", "sync"], { env: gatedEnv, timeoutMs: 30_000 });
-      pane = parsePaneFromDoriSync(sync.stdout, opts.key);
+      pane = launchPaneAddress(parsePaneFromDoriSync(sync.stdout, opts.key), runtime);
     }
     out(`PANE=${pane}`);
 
@@ -268,7 +301,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     return ready.exitCode;
   }
 
-  // herdr-adopt mode (agy, codex, and future third-party harnesses):
+  // Adoption mode (agy, codex, and future third-party harnesses):
   // 1. Reuse official `dori launch --dry-run` for validation, lessons, and footer generation.
   const dryRun = await runner(
     [
@@ -318,9 +351,11 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     return 2;
   }
 
-  // 3. Read dori workspace config, open herdr tab, and adopt via official `dori adopt`.
+  // 3. Open a terminal on the selected runtime and adopt via official `dori adopt`.
   const doriCfg = readDoriConfig(gatedEnv);
-  const { paneId } = await herdrTabCreate(runner, doriCfg.laneWorkspace, cwd, opts.title, gatedEnv);
+  const { paneId } = await terminalCreate(runner, {
+    runtime, workspace: doriCfg.laneWorkspace, cwd, label: opts.title,
+  }, gatedEnv);
   out(`PANE=${paneId}`);
 
   const adopt = await runner(
@@ -329,7 +364,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
       "adopt",
       opts.key,
       "--pane",
-      `herdr:${paneId}`,
+      isHcPane(paneId) ? paneId : `herdr:${paneId}`,
       "--title",
       opts.title,
       "--brief",
@@ -347,9 +382,9 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
 
   // 4. Start the harness inside the pane and run the adapter's readiness check.
   const shellCmd = buildShellCommand(plan.argv, plan.prependPath);
-  await herdrPaneRun(runner, paneId, shellCmd, gatedEnv);
+  await paneRun(runner, paneId, shellCmd, gatedEnv);
   if (plan.startupHint) {
-    out(plan.startupHint.replace("{pane}", paneId));
+    out(plan.startupHint.replace("{pane}", isHcPane(paneId) ? paneId.slice(3) : paneId));
   }
 
   const ready = await adapter.waitReady({
