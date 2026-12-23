@@ -217,7 +217,9 @@ export async function prepareLane(
   }
 
   const home = homeDir(ctx.env);
-  const startCommand = `cd ${shellQuote(cwd)} && ${shellQuote(join(home, ".bun", "bin", "omo"))} --session ${shellQuote(session)}`;
+  const nativeOmo = join(home, ".local", "bin", "omo");
+  const omoBin = existsSync(nativeOmo) ? nativeOmo : join(home, ".bun", "bin", "omo");
+  const startCommand = `cd ${shellQuote(cwd)} && ${shellQuote(omoBin)} --session ${shellQuote(session)}`;
   const goalFile = join(sessionDir, "extensions", "goal", `${session}.json`);
   return {
     kind: "ready",

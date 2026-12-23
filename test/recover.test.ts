@@ -340,6 +340,38 @@ describe("lane-control recover resume flows", () => {
     expect(existsSync(join(fixture.stateDir, "recovery-boot-a.done"))).toBe(true);
   });
 
+  test("resume command prefers the native omo binary when it is installed", async () => {
+    const fixture = createFixture({
+      key: "native-lane",
+      goalStatus: "blocked",
+      status: "idle",
+      screen: [
+        "Resume blocked goal?",
+        "Goal: finish lane recovery",
+        "❯ Resume goal",
+        "  Leave stopped",
+      ].join("\n"),
+    });
+    const nativeOmo = join(fixture.home, ".local", "bin", "omo");
+    mkdirSync(dirname(nativeOmo), { recursive: true });
+    writeFileSync(nativeOmo, "#!/bin/sh\n");
+    chmodSync(nativeOmo, 0o755);
+    fixture.setLead("w1D:p1");
+    fixture.onKey = (key) => {
+      if (key !== "enter") return;
+      fixture.setGoal("active");
+      fixture.status = "working";
+      fixture.screen = workingScreen;
+    };
+
+    const result = await runFixtureRecover(fixture);
+
+    expect(result.code).toBe(0);
+    expect(fixture.runCalls).toEqual([
+      `cd ${shellQuote(fixture.cwd)} && ${shellQuote(nativeOmo)} --session ${shellQuote(fixture.session)}`,
+    ]);
+  });
+
   test("leftover /goal resume text is resubmitted with Enter and resumes", async () => {
     const fixture = createFixture({
       key: "leftover-lane",
