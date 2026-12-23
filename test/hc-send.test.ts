@@ -48,6 +48,10 @@ function fixture() {
         f.writes++;
         if (f.failSend) return { code: 10, stdout: "", stderr: '{"error":{"kind":"status_mismatch"}}' };
         const payload = argv.at(-1) ?? "";
+        if (argv[3] === "--force") {
+          f.screen = "❯\n───\nidle\n";
+          break;
+        }
         if (payload.startsWith("/model ")) {
           f.screen = `❯\n───\n${payload.slice(7)}:high\n`;
         } else if (f.persist) {
@@ -146,14 +150,16 @@ test("hc verify observes a prior receipt without typing", async () => {
   expect(f.calls.some((argv) => argv[2] === "keys")).toBe(false);
 });
 
-test("hc answers a visible question using modal keys without ordinary-message submission", async () => {
+test("hc pastes a Hangul answer into a visible question instead of typing it as key names", async () => {
   const { f, options, out } = fixture();
   f.status = "blocked";
   f.screen = "Ask user · 1m\nChoose\n❯ 1. One\n  2. Two\n";
-  expect(await runSend({ ...options, mode: "send", answer: true, text: "2\nliteral comment" })).toBe(0);
+  expect(await runSend({ ...options, mode: "send", answer: true, text: "2\n그대로 진행해 주세요" })).toBe(0);
   expect(out.at(-1)).toBe("LANE_SEND_OK");
-  expect(f.writes).toBe(0);
-  expect(f.calls.filter((argv) => argv[2] === "keys").at(-1)?.[4]).toBe("ctrl+enter");
+  expect(f.calls.filter((argv) => argv[2] === "send")).toEqual([
+    ["hc", "--json", "send", "--force", "t7", "그대로 진행해 주세요"],
+  ]);
+  expect(f.calls.filter((argv) => argv[2] === "keys").at(-1)?.[4]).toBe("c");
 });
 
 test("stored hc addresses retain runtime when matching pending instruction lanes", () => {

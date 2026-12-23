@@ -3,6 +3,7 @@ import {
   paneRead as herdrPaneRead,
   paneSendKeys as herdrPaneSendKeys,
   paneSendText as herdrPaneSendText,
+  paneSubmitAnswer,
 } from "../runtime.ts";
 import type { PaneInfo, Runner } from "../types.ts";
 import { parsePromptScreen } from "../screen.ts";
@@ -62,9 +63,10 @@ export async function runAnswer(ctx: AnswerContext): Promise<number> {
   const comment = numbered ? rest.join("\n").trim() : ctx.body.trim();
   if (comment) {
     await herdrPaneSendKeys(runner, pane.paneId, "c", env);
-    await herdrPaneSendText(runner, pane.paneId, comment, env);
+    await paneSubmitAnswer(runner, pane.paneId, comment, env);
+  } else {
+    await herdrPaneSendKeys(runner, pane.paneId, "ctrl+enter", env);
   }
-  await herdrPaneSendKeys(runner, pane.paneId, "ctrl+enter", env);
   const deadline = Date.now() + ctx.timeoutSec * 1000;
   do {
     await ctx.sleep(ctx.pollIntervalMs);
