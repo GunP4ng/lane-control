@@ -10,7 +10,8 @@ fail() { echo "LANE_SEND_FAIL $*"; exit 1; }
 CONTROL=${LANE_CONTROL_BIN:-"$HOME/.local/share/lane-control/bin/lane-control"}
 [[ -x "$CONTROL" ]] || fail "lane-control not executable: $CONTROL"
 export LANE_HOST=${LANE_HOST:-desktop}
-case "$LANE_HOST" in local|laptop|desktop) ;; *) fail 'invalid LANE_HOST' ;; esac
+HOST_RUNNER="$(dirname -- "${BASH_SOURCE[0]}")/instruction-host.ts"
+bun "$HOST_RUNNER" || fail 'invalid host configuration'
 # Remote destinations are supplied by the deployment environment.
 export LANE_WSL_DISTRO=${LANE_WSL_DISTRO:-Ubuntu-24.04}
 export HERDR_GATED=1
@@ -129,16 +130,12 @@ LANE_AMEND_PY
 PY
   } > "$AMEND"
   RCFG=0
-  if [[ $LANE_HOST = desktop ]]; then
-    NOTICE=$(ssh -o ConnectTimeout=10 "$LANE_SSH_HOST" "wsl --cd ~ -d $LANE_WSL_DISTRO -- bash -s" < "$AMEND") || RCFG=$?
-  else
-    NOTICE=$(bash "$AMEND") || RCFG=$?
-  fi
+  NOTICE=$(bun "$HOST_RUNNER" "$AMEND") || RCFG=$?
   if [[ $RCFG = 75 ]]; then
     printf '%s\n' "$NOTICE"
     exit 1
   elif [[ $RCFG != 0 ]]; then
-    if [[ $LANE_HOST = desktop ]]; then fail 'could not amend registered lane brief on remote host'; fi
+    if [[ $LANE_HOST != local && $LANE_HOST != laptop && ${LANE_IN_REMOTE:-} != 1 ]]; then fail 'could not amend registered lane brief on remote host'; fi
     fail 'could not amend registered lane brief'
   fi
   printf '%s\n' "$NOTICE" > "$BODY"

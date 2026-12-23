@@ -12,7 +12,7 @@ Usage:
     --brief-gate <cmd>   Run optional brief-gate hook before launch
     --no-brief-gate      Disable brief-gate hook (same as LANE_BRIEF_GATE=0)
     --no-auto-trust      Do not auto-approve exact-cwd project trust dialog
-    --host <mode>        local | laptop | desktop (default: LANE_HOST or desktop)
+    --host <name>        local | laptop | desktop | configured name (default: LANE_HOST or desktop)
 
   lane-control send [options] <pane> <instruction-file>
   lane-control send --amend [--force-amend] [--answer] <pane> <policy-instruction-file>
@@ -25,8 +25,8 @@ Usage:
     --wait-delivery N    Wait up to N seconds for an accepted queue item; never resend
     --workflow mass-ulw [--workflow-timeout N]  Require a new native OmO DAG receipt (default: 120s); never resend
 
-  lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--force] [--host local|laptop|desktop]
-  lane-control status [key] [--all] [--host local|laptop|desktop]
+  lane-control close <key> [--stopped REASON] [--note TEXT] [--lesson TEXT] [--evidence PATH] [--force] [--host NAME]
+  lane-control status [key] [--all] [--host NAME]
   lane-control recover [--state-dir DIR] [--boot-id ID]
     Resume working herdr lanes after a host restart and verify prompt submission / turn start
 `;

@@ -1,6 +1,7 @@
 import { accessSync, constants } from "node:fs";
 import { join } from "node:path";
 import { homeDir } from "./config.ts";
+import { isBuiltinHost, validateRemoteDestination } from "./hosts.ts";
 import type { ExecOptions, ExecResult, PaneInfo, Runner } from "./types.ts";
 
 export function shellQuote(value: string): string {
@@ -40,15 +41,11 @@ export const defaultRunner: Runner = async (
   return { code, stdout, stderr };
 };
 
-export function validateLaneHost(host: string | undefined): "local" | "laptop" | "desktop" {
-  const value = host ?? "desktop";
-  if (value === "local" || value === "laptop" || value === "desktop") return value;
-  throw new Error(`invalid LANE_HOST: ${value}`);
-}
-
-export function isRemoteDesktop(env: Readonly<Record<string, string | undefined>>): boolean {
-  const host = validateLaneHost(env.LANE_HOST);
-  if (host !== "desktop" || env.LANE_IN_REMOTE === "1") return false;
+/** Call with the environment returned by resolveHostEnvironment. */
+export function isRemoteHost(env: Readonly<Record<string, string | undefined>>): boolean {
+  const host = env.LANE_HOST ?? "desktop";
+  if (host === "local" || host === "laptop" || env.LANE_IN_REMOTE === "1") return false;
+  if (!isBuiltinHost(host)) return true;
   const checker = join(homeDir(env), ".local", "bin", "wsl-health-check");
   try {
     accessSync(checker, constants.X_OK);
@@ -62,6 +59,7 @@ export async function checkRemoteHealth(
   runner: Runner,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<boolean> {
+  if (!isBuiltinHost(env.LANE_HOST ?? "desktop")) return true;
   const checker = join(homeDir(env), ".local", "bin", "wsl-health-check");
   const result = await runner([checker], { env, timeoutMs: 30_000 });
   return result.code === 0;
@@ -76,9 +74,12 @@ export async function runRemoteBash(
   const sshHost = env.LANE_SSH_HOST;
   if (!sshHost) return { code: 2, stdout: "", stderr: "LANE_SSH_HOST is not set (user@host of the remote WSL machine)" };
   const wslDistro = env.LANE_WSL_DISTRO || "Ubuntu-24.04";
+  validateRemoteDestination(sshHost, wslDistro);
+  const remoteBin = env.LANE_REMOTE_BIN
+    ? `export LANE_REMOTE_BIN=${shellQuote(env.LANE_REMOTE_BIN)}\n` : "";
   return runner(
     ["ssh", "-o", "ConnectTimeout=10", sshHost, `wsl --cd ~ -d ${wslDistro} -- bash -s`],
-    { env, stdin: script, timeoutMs },
+    { env, stdin: remoteBin + script, timeoutMs },
   );
 }
 

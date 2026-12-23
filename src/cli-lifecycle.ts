@@ -39,7 +39,7 @@ export async function runLifecycleCli(command: "close" | "status", args: readonl
     }
   }
   if (command === "status") {
-    if (positionals.length > 1) throw new Error("usage: lane-status [key] [--all] [--host local|laptop|desktop]");
+    if (positionals.length > 1) throw new Error("usage: lane-status [key] [--all] [--host NAME]");
     return runStatus({ key: positionals[0], all, host });
   }
   const key = positionals[0];

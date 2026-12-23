@@ -241,6 +241,7 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 `--force-amend`로만 넘습니다. `최종 목표`와 `성공 지표` 절의
 원본 바이트를 바꾸는 요청은 거절합니다. `DORI_CONFIG`와 `DORI_STATE_DIR`를 따르며,
 `LANE_HOST=desktop`의 브리프 변경에는 `LANE_SSH_HOST`를 지정해야 합니다.
+설정된 이름을 쓰면 해당 호스트의 SSH/WSL 설정으로 등록 브리프를 변경합니다.
 운영 래퍼는 `send --amend "$@"`를 호출하며 `--answer`, `--check`, `--verify`, `--stop`도
 그대로 전달할 수 있습니다. 옵션 없는 `send`는 기존 본문 직접 전달 동작입니다.
 
@@ -292,7 +293,7 @@ exit 2로 거부하며, `--force`를 준 경우에만 공식 `dori close`로 진
 이미 `.done=true`이면 원본 바이트를 보존하고, 그 외에는 정확한 등록 경로에
 `{"done":true,"result":"stopped","note":"<사유>"}`를 쓴 뒤 공식 `dori close`가
 신호를 다시 실측하고 종료합니다. 빈 사유는 거절합니다.
-`LANE_HOST=desktop`에서는 `LANE_REMOTE_BIN`(기본 `lane-control`)을 통해
+`LANE_HOST=desktop` 또는 설정된 원격 호스트에서는 `LANE_REMOTE_BIN`(기본 `lane-control`)을 통해
 대상 호스트의 레지스트리와 파일을 사용합니다. 대상에도 새 버전이 필요합니다.
 
 ### 4) WSL/호스트 재시작 뒤 lane 복구 (`recover`)
@@ -367,7 +368,13 @@ dori 모듈/CLI와 격리된 레지스트리를 사용하며 실제 운영 lane�
 
 ## 원격 실행 (선택)
 
-다른 머신의 WSL에서 lane을 띄우려면 `LANE_HOST=desktop`과 함께 다음을 지정합니다. 원격 머신에도 이 레포와 `bun`이 있어야 합니다.
+### 기존 호스트와 기본값
+
+`LANE_HOST` 기본값은 계속 `desktop`입니다. `local`과 `laptop`은 항상 로컬이며,
+`desktop`은 기존 환경변수와 실행 가능한 `~/.local/bin/wsl-health-check`를 사용합니다.
+이 세 이름은 예약되어 있어 설정으로 재정의하지 않습니다. 기존 이름을 선택하면 새 설정 파일을 읽지 않습니다.
+
+다른 머신의 WSL에서 lane을 띄우려면 기존 방식인 `LANE_HOST=desktop`과 함께 다음을 지정합니다. 원격 머신에도 이 레포와 `bun`이 있어야 합니다.
 
 | 변수 | 뜻 |
 | --- | --- |
@@ -376,6 +383,84 @@ dori 모듈/CLI와 격리된 레지스트리를 사용하며 실제 운영 lane�
 | `LANE_REMOTE_BIN` | 원격 머신 쪽 환경에 두는 `lane-control` 경로 (없으면 원격 PATH의 `lane-control`) |
 
 `~/.local/bin/wsl-health-check`가 있으면 원격 호출 전에 먼저 실행해 실패 시 exit 4로 멈춥니다. 없으면 원격으로 보내지 않고 로컬에서 띄웁니다.
+기존 `send --amend`의 desktop 브리프 변경은 이 검사기 유무와 무관하게 SSH를 사용합니다.
+
+### 설정으로 추가하는 호스트
+
+기본 파일은 `$XDG_CONFIG_HOME/lane-control/hosts.json`(XDG 미설정 시
+`~/.config/lane-control/hosts.json`)입니다. `LANE_HOSTS_FILE=/absolute/path/hosts.json`으로
+파일을 직접 지정할 수 있습니다. JSON 루트에는 `hosts`만 두고, 각 항목에는
+필수 `sshHost`, 필수 `wslDistro`, 선택 `remoteBin`(기본 `lane-control`)만 둡니다.
+
+```json
+{
+  "hosts": {
+    "workstation": {
+      "sshHost": "user@192.0.2.10",
+      "wslDistro": "Ubuntu-24.04",
+      "remoteBin": "/home/user/.local/share/lane-control/bin/lane-control"
+    },
+    "notebook": {
+      "sshHost": "user@192.0.2.20",
+      "wslDistro": "Ubuntu-22.04",
+      "remoteBin": "/home/user/.local/share/lane-control/bin/lane-control"
+    }
+  }
+}
+```
+
+위 주소와 계정은 문서용 값이며 설치 완료를 뜻하지 않습니다. 실제 장비 값은 저장소 밖의
+로컬 설정 파일에만 두세요. `remoteBin`의 Linux 사용자와
+설치 경로는 대상 WSL에서 확인해 바꾸세요. SSH 키·암호·토큰은 이 파일에 넣지 않습니다.
+SSH 사용자·포트·키 선택 등은 OpenSSH 설정의 별칭으로도 지정할 수 있습니다.
+
+- 호스트 이름: 영문자/숫자로 시작하는 1~64자의 영문자·숫자·`_`·`-`.
+- `sshHost`: 옵션이나 공백 없는 SSH 별칭 또는 `user@host`. `wslDistro`: 영문자/숫자로
+  시작하고 영문자·숫자·`.`·`_`·`-`만 쓰는 단일 토큰. 셸 구문은 거절합니다.
+- `remoteBin`: 절대 Linux 경로 또는 단일 명령 이름. 인자를 붙이지 않습니다.
+  경로의 공백과 작은따옴표는 그대로 전달하며 제어 문자는 거절합니다.
+- 이름 있는 호스트는 **항상 SSH/WSL**을 사용합니다. desktop 검사기가 없어도 원격으로
+  보내며, 실패해도 로컬로 대체하지 않습니다. desktop 전용 검사기를 호출하지 않습니다.
+- 이름 있는 호스트의 세 값은 기존 래퍼가 내보낸 `LANE_SSH_HOST`, `LANE_WSL_DISTRO`,
+  `LANE_REMOTE_BIN`보다 우선합니다. 기본 `remoteBin`도 기존 환경변수를 물려받지 않습니다.
+- 알 수 없는 이름, 없는 파일, 잘못된 JSON·필드·값은 작업 전에 거절합니다.
+  launch/status/close 및 일반 send는 exit 2, 정책 셸의 `--amend`/`--answer`는 exit 1입니다.
+- 원격 CLI는 `LANE_HOST=local LANE_IN_REMOTE=1`로 실행합니다. 대상에 같은 호스트 설정
+  파일을 복사할 필요는 없습니다. 이 파일은 제어하는 쪽에서 관리합니다.
+
+```bash
+LANE_HOST=workstation LANE_RUNTIME=hc lane-control launch qa-workstation "host QA" brief.md /home/user/qa done.json none omo:MODEL
+LANE_HOST=workstation lane-control send hc:t7 instruction.md
+LANE_HOST=workstation lane-control send --amend hc:t7 policy-instruction.md
+lane-control status qa-workstation --host workstation
+lane-control close qa-workstation --host workstation
+```
+
+`launch`, `status`, `close`의 `--host NAME`은 `LANE_HOST`보다 우선합니다.
+send와 그 하위 모드는 `LANE_HOST`를 사용합니다. `recover`는 계속 대상 기기에서 로컬로 실행합니다.
+
+### 배포 래퍼 이관 (병합 후에만)
+
+이 저장소의 `bin/lane-*`는 TypeScript 진입점입니다. 저장소 밖의
+`~/.local/bin/lane-launch` 같은 운영 정책 래퍼는 자동으로 바뀌지 않습니다.
+예전 래퍼에 `case "$LANE_HOST" in laptop|desktop)` 검사가 있으면 새 이름을 CONTROL 호출
+전에 거절합니다. 병합 후 그 고정 목록 검사를 제거하고 lane-control의 경계 검사에 맡기세요.
+기본 `LANE_HOST=desktop`, brief-gate, 보고 경로 추가 정책, 기존 desktop SSH 기본값은
+유지할 수 있습니다. send/status/close 래퍼에도 같은 고정 목록이 있는지 확인합니다.
+이 PR은 운영 래퍼·배포본·장비 설정을 변경하지 않습니다.
+
+배포 전에는 운영 래퍼를 거치지 않고 작업 트리의 절대 경로를 호출합니다.
+호스트 이름은 보내는 쪽에서만 해석하므로, 대상의 기존 안정 버전 `f8f9a53`도 사용할 수 있습니다.
+`remoteBin`은 그 대상의 기존 `bin/lane-control`을 가리킵니다. 대상에는 별칭 대신 기존
+`LANE_HOST=local LANE_IN_REMOTE=1`만 전달합니다. hc를 쓰면 대상에 기존 hc 지원 버전과
+공식 dori가 필요합니다. 다른 버전을 격리 시험해야 한다면 대상에 별도 작업 트리를 만들고
+그 트리의 `bin/lane-control`을 지정하세요. 운영 배포 경로를 덮어쓰지 않습니다.
+
+```bash
+LANE_HOSTS_FILE=/absolute/path/hosts.json LANE_HOST=notebook LANE_RUNTIME=hc \
+  /absolute/path/worktree-lane-control/bin/lane-control launch \
+  qa-notebook "host QA" brief.md /home/user/qa done.json none omo:MODEL
+```
 
 hc launch도 같은 SSH/WSL 경로로 대상의 CLI에 `LANE_RUNTIME=hc`를 넘깁니다.
 `hc:t7`은 대상 core의 주소이며 로컬 core의 같은 번호와 섞지 않습니다.

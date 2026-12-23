@@ -1,11 +1,11 @@
 import {
   checkRemoteHealth,
   defaultRunner,
-  isRemoteDesktop,
+  isRemoteHost,
   runRemoteBash,
   shellQuote,
-  validateLaneHost,
 } from "../exec.ts";
+import { resolveHostEnvironment } from "../hosts.ts";
 import type { Runner } from "../types.ts";
 import { markStopped } from "../dori.ts";
 import { reconcilePendingInstructions } from "./pending-instructions.ts";
@@ -29,9 +29,9 @@ export interface CloseOptions {
  * are always verified live and registry/tab/worktree cleanup stays owned by dori.
  */
 export async function runClose(opts: CloseOptions): Promise<number> {
-  const env: Record<string, string | undefined> = {
+  const inputEnv = {
     ...(opts.env ?? process.env),
-    ...(opts.host ? { LANE_HOST: opts.host } : {}),
+    ...(opts.host !== undefined ? { LANE_HOST: opts.host } : {}),
   };
   const runner = opts.runner ?? defaultRunner;
   const out = opts.out ?? ((line: string) => console.log(line));
@@ -42,8 +42,9 @@ export async function runClose(opts: CloseOptions): Promise<number> {
     return 2;
   }
 
+  let env;
   try {
-    validateLaneHost(env.LANE_HOST);
+    env = resolveHostEnvironment(inputEnv);
   } catch (e) {
     err(e instanceof Error ? e.message : String(e));
     return 2;
@@ -54,7 +55,7 @@ export async function runClose(opts: CloseOptions): Promise<number> {
   if (opts.lesson !== undefined) argv.push("--lesson", opts.lesson);
   if (opts.evidence !== undefined) argv.push("--evidence", opts.evidence);
 
-  if (isRemoteDesktop(env)) {
+  if (isRemoteHost(env)) {
     const healthy = await checkRemoteHealth(runner, env);
     if (!healthy) {
       out(`CLOSE_REFUSED ${opts.key} (desktop WSL unhealthy)`);
@@ -68,7 +69,7 @@ export async function runClose(opts: CloseOptions): Promise<number> {
     ];
     const script = [
       "set -euo pipefail",
-      'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1',
+      'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" HERDR_GATED=1 LANE_IN_REMOTE=1 LANE_HOST=local',
       remoteArgv.map(shellQuote).join(" "),
     ].join("\n") + "\n";
     const res = await runRemoteBash(runner, script, env);
