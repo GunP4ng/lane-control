@@ -8,12 +8,12 @@ import {
   buildShellCommand,
   checkRemoteHealth,
   defaultRunner,
-  isRemoteDesktop,
+  isRemoteHost,
   normalizePaneId,
   runRemoteBash,
   shellQuote,
-  validateLaneHost,
 } from "../exec.ts";
+import { resolveHostEnvironment } from "../hosts.ts";
 import {
   isHcPane,
   newLaneRuntime,
@@ -109,17 +109,18 @@ function briefFileName(key: string): string {
 }
 
 export async function runLaunch(opts: LaunchOptions): Promise<number> {
-  const env: Record<string, string | undefined> = {
+  const inputEnv = {
     ...(opts.env ?? process.env),
-    ...(opts.host ? { LANE_HOST: opts.host } : {}),
+    ...(opts.host !== undefined ? { LANE_HOST: opts.host } : {}),
   };
   const runner = opts.runner ?? defaultRunner;
   const out = opts.out ?? ((line: string) => console.log(line));
   const err = opts.err ?? ((line: string) => console.error(line));
 
   let runtime: LaneRuntime;
+  let env;
   try {
-    validateLaneHost(env.LANE_HOST);
+    env = resolveHostEnvironment(inputEnv);
     runtime = newLaneRuntime(env);
   } catch (e) {
     err(e instanceof Error ? e.message : String(e));
@@ -158,7 +159,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   const donePath = isAbsolute(opts.doneFile) ? opts.doneFile : join(opts.workdir, opts.doneFile);
   const doneSignal = `file ${donePath} json:.done=true`;
 
-  if (isRemoteDesktop(env)) {
+  if (isRemoteHost(env)) {
     const healthy = await checkRemoteHealth(runner, env);
     if (!healthy) {
       out(`LAUNCH_REFUSED ${opts.key} (desktop WSL unhealthy)`);

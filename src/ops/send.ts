@@ -4,9 +4,10 @@ import { detectAdapterForPane, getAdapter } from "../adapters/index.ts";
 import { readOmoWorkflowReceipt } from "../adapters/omo-workflow.ts";
 import {
   defaultRunner,
-  isRemoteDesktop,
+  isRemoteHost,
   normalizePaneId,
 } from "../exec.ts";
+import { resolveHostEnvironment } from "../hosts.ts";
 import {
   paneGet as herdrPaneGet,
   paneRead as herdrPaneRead,
@@ -15,7 +16,7 @@ import {
   isHcPane,
   isPaneId,
 } from "../runtime.ts";
-import type { PaneInfo, Runner } from "../types.ts";
+import type { PaneInfo } from "../types.ts";
 import { runAnswer } from "./answer.ts";
 import { markInstructionDelivered, recordQueuedInstruction } from "./pending-instructions.ts";
 import {
@@ -35,7 +36,8 @@ function makeMarker(): string {
 }
 
 export async function runSend(opts: SendOptions): Promise<number> {
-  const env = opts.env ?? process.env;
+  const env = opts.mode === "check" ? opts.env ?? process.env
+    : resolveHostEnvironment(opts.env ?? process.env);
   const out = opts.out ?? ((line: string) => console.log(line));
   let parsedCommand: ParsedCommand | undefined;
   if (opts.mode === "command") {
@@ -112,7 +114,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
     }
   }
 
-  if (isRemoteDesktop(env)) {
+  if (isRemoteHost(env)) {
     if (opts.mode !== "command") {
       return runRemoteSend({ ...opts, pane: paneId }, env, runner, out, err);
     }
