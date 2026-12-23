@@ -146,6 +146,16 @@ export async function paneSendText(runner: Runner, paneId: string, text: string,
   if (result.code !== 0) throw new RuntimeError(`hc typing failed: ${result.stderr || result.stdout}`);
 }
 
+/** Fill the open question's text field and submit it. hc keys accept key names only, so text such as Hangul must be pasted. */
+export async function paneSubmitAnswer(runner: Runner, paneId: string, text: string, env: Env): Promise<void> {
+  if (!isHcPane(paneId)) {
+    await herdrPaneSendText(runner, normalizePaneId(paneId), text, env);
+    return herdrPaneSendKeys(runner, normalizePaneId(paneId), "ctrl+enter", env);
+  }
+  const result = await runner(["hc", "--json", "send", "--force", hcRef(paneId).id, text], { env, timeoutMs: 15_000 });
+  if (result.code !== 0) throw new RuntimeError(`hc answer failed: ${result.stderr || result.stdout}`);
+}
+
 export async function paneSendKeys(runner: Runner, paneId: string, keys: string, env: Env): Promise<void> {
   if (!isHcPane(paneId)) return herdrPaneSendKeys(runner, normalizePaneId(paneId), keys, env);
   const result = await runner(["hc", "--json", "keys", hcRef(paneId).id, keys === "escape" ? "esc" : keys], {
