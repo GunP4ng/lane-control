@@ -8,6 +8,7 @@ export interface RecoveryScreenState {
   readonly goalLabelVisible: boolean;
   readonly turnStartedVisible: boolean;
   readonly permissionPrompt: boolean;
+  readonly sessionInUse: boolean;
 }
 
 export function evaluateRecoveryScreen(rawText: string): RecoveryScreenState {
@@ -29,5 +30,7 @@ export function evaluateRecoveryScreen(rawText: string): RecoveryScreenState {
     permissionPrompt: lines.some((line) =>
       /^\s*[^\p{L}\p{N}_]*Permission required\b/iu.test(line),
     ),
+    sessionInUse: clean.includes("This session is open in another process") &&
+      clean.includes("Take over (stop it there)?"),
   };
 }

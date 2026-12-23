@@ -225,3 +225,24 @@ for reason in unsent missing-log paused; do
   [[ $rc = 1 && $(<"$scratch/out") = "LANE_SEND_FAIL $reason" && ! -e "$(<"$scratch/body-path")" ]]
 done
 echo 'PASS check/verify/stop argv and verdicts, failed delivery exits and body cleanup pass through'
+# hc has the same registered-brief policy, including protected headings and the five-step ceiling.
+hcbrief="$scratch/hc-brief.md"
+cp "$scratch/original" "$hcbrief"
+printf '{"key":"hc","sessionRef":{"runtime":"hc","id":"t7"},"brief":"%s","status":"working"}\n' "$hcbrief" \
+  > "$HOME/.dori/state/lanes/hc.json"
+for n in 1 2 3 4 5; do
+  printf 'GAP: prove hc policy\nCONFLICT: none\nOWNER: lead\nhc step %s\n' "$n" > "$scratch/hc-msg"
+  bash "$sender" hc:t7 "$scratch/hc-msg" > "$scratch/out"
+  grep -qx LANE_SEND_OK "$scratch/out"
+  grep -Fq "$hcbrief의 추가 단계 $n" "$scratch/body"
+done
+cp "$hcbrief" "$scratch/hc-before"
+printf 'GAP: prove hc policy\nCONFLICT: none\nOWNER: lead\nhc step 6\n' > "$scratch/hc-msg"
+refuse 'AMEND_REFUSED limit=5' hc:t7 "$scratch/hc-msg"
+cmp "$hcbrief" "$scratch/hc-before"
+printf 'GAP: prove hc policy\nCONFLICT: none\nOWNER: lead\n## 성공 지표\nchanged\n' > "$scratch/hc-msg"
+refuse '새 lane을 띄워라' hc:t7 "$scratch/hc-msg"
+cmp "$hcbrief" "$scratch/hc-before"
+printf 'GAP: x\nCONFLICT: none\nOWNER: lead\nbody\n' > "$scratch/hc-msg"
+refuse 'first three lines' hc:t7 "$scratch/hc-msg"
+echo 'PASS hc applies the same policy headers, protected sections and five-step amendment ceiling'

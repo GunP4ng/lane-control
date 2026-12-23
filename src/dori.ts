@@ -6,6 +6,7 @@ import { defaultRunner } from "./exec.ts";
 import { inspectPaneState, paneMismatch } from "./ops/pane-state.ts";
 import { reconcilePendingInstructions } from "./ops/pending-instructions.ts";
 import type { Runner } from "./types.ts";
+import { storedPaneAddress } from "./runtime.ts";
 
 type Lane = {
   readonly key: string;
@@ -14,7 +15,7 @@ type Lane = {
   readonly status?: string;
   readonly closedAt?: string;
   readonly pane?: string;
-  readonly sessionRef?: { readonly id?: string };
+  readonly sessionRef?: { readonly runtime?: string; readonly id?: string };
 };
 type Check = { readonly signal: string; readonly ok: boolean; readonly detail: string };
 type Registry = {
@@ -116,7 +117,7 @@ export async function statusLines(
   for (const lane of selected) {
     const pending = pendingCounts.get(lane.key) ?? 0;
     const doriStatus = dori.statusOf(lane);
-    const paneId = lane.sessionRef?.id ?? lane.pane ?? "";
+    const paneId = storedPaneAddress(lane.sessionRef, lane.pane);
     const paneState = await inspectPaneState(runner, paneId, env);
     const mismatch = paneMismatch(doriStatus, paneState) ? "yes" : "no";
     const prefix = `${lane.key}\tdori=${doriStatus}\tpane=${paneState}\tmismatch=${mismatch}`;

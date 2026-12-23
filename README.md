@@ -1,6 +1,39 @@
 # lane-control
 
-하네스 중립 `herdr` lane 제어 도구입니다. `omo`, `agy`, `codex`, `omp` CLI를 하나의 인터페이스(`launch` / `send` / `status` / `close`)로 제어합니다.
+하네스 중립 lane 제어 도구입니다. `herdr` pane과 `hc` 터미널에서 `omo`, `agy`, `codex`, `omp` CLI를 하나의 인터페이스(`launch` / `send` / `status` / `close` / `recover`)로 제어합니다.
+
+새 lane은 기본적으로 `herdr`에 열립니다. `LANE_RUNTIME=hc`를 지정한 launch만 hc를 씁니다.
+기존 lane은 환경변수 대신 레코드의 `sessionRef.runtime`을 따릅니다. ref가 없는 구형 레코드는 herdr입니다.
+직접 지정하는 주소는 `w1:p3`, `herdr:w1:p3`, `hc:t7` 형식입니다. bare `t7`은 주소로 받지 않습니다.
+
+```bash
+LANE_HOST=laptop LANE_RUNTIME=hc lane-control launch my-hc "hc task" brief.md /path/to/work done.json none omo:chatgpt-subscription/gpt-6-luna
+LANE_HOST=laptop lane-control send hc:t7 instruction.md
+LANE_HOST=laptop lane-control send --verify hc:t7 "[lane-send-...]"
+LANE_HOST=laptop lane-control send --stop hc:t7
+```
+
+hc 설정 파일(`$XDG_CONFIG_HOME/herdr-core/config.toml`, 기본 `~/.config/herdr-core/config.toml`)에
+`notes = false`를 설정합니다. 공식 dori처럼 `--no-parent --no-notify`로 열어 자동 주석이 지시에 섞이지 않게 합니다.
+
+### dori와 lane-control의 경계
+
+| 작업 | 재사용하는 공식 dori 기능 | lane-control이 맡는 부분 |
+| --- | --- | --- |
+| omo 기동 | `dori launch`의 브리프·등록·기동 | 새 lane의 runtime 선택, brief-gate, effort 확인 |
+| 다른 하네스 기동 | `dori launch --dry-run`, `dori adopt`; 설치된 `HcRuntime.create/start` | 하네스별 argv, Linux 바이너리 선택, 준비 화면 검사 |
+| 상태·전송 | 설치된 `HcRuntime.probe/read/deliver` | 입력창 사전 검사, GAP/CONFLICT/OWNER, 추가 단계 5개 상한, 세션 기록의 사용자 메시지 증명 |
+| 질문·특수 키 | hc CLI의 `keys` | 모달의 문자·선택·제출 키와 하네스 질문 완료 확인; dori의 일반 send는 항상 Enter까지 제출하므로 이 경로에는 쓰지 않음 |
+| 종료 | `dori close`의 저장된 runtime과 Done 검사 | pending 지시 보호, 명시적 stopped 결과 |
+| SSH/WSL | 대상 기기의 같은 dori 설치 | 상태 점검, literal argv와 base64 전송, 대상에서 CLI 재실행 |
+| 터미널 소실 복구 | 설치된 `HcRuntime.probe/create/start/close` | working 레코드·기존 omo 세션 대조, 새 ref 저장, goal 재개 확인 |
+
+hc 상태는 공식 어댑터의 agent 보고를 사용합니다. omo가 감시 때문에 `working`을 보고해도
+마지막 화면에 빈 omo 입력창이 확인되면 dori와 동일하게 `idle`로 봅니다.
+셸이 포그라운드에 있거나 상태가 불명확하면 일반 지시를 보내지 않습니다.
+hc 전송은 비교 조건을 붙여 한 번 제출하며, 성공 판정은 기존처럼 세션 기록으로만 합니다.
+hc에서는 추가 Enter 재시도와 agy 대기열 강제 제출 키를 보내지 않습니다.
+화면에 사람의 초안이 있거나 입력창을 확인할 수 없으면 전송·명령을 거절합니다.
 
 ## 원칙
 
@@ -65,7 +98,7 @@ OAuth 로그인은 다른 프로그램과 공유하지 마세요. 같은 갱신 
 
 ## 설치
 
-필수 도구: `bun` (>= 1.1), `herdr`, 공식 `dori` CLI.
+필수 도구: `bun` (>= 1.1), 선택한 runtime의 `herdr` 또는 `hc`, 공식 `dori` CLI.
 `send --amend`와 `send --answer`는 Bash, Python 3 및 Linux 표준 도구를 사용합니다.
 
 `status`와 `close --stopped`는 설치된 공식 `dori-mode-scripts`의
@@ -73,6 +106,16 @@ OAuth 로그인은 다른 프로그램과 공유하지 마세요. 같은 갱신 
 기본 모듈 위치는 `~/.bun/install/global/node_modules/dori-mode-scripts/src`이며,
 다른 설치 위치는 `DORI_SCRIPTS_DIR`로 지정합니다. `DORI_CONFIG`와
 `DORI_STATE_DIR` 및 `~/` 경로는 공식 dori와 동일하게 적용됩니다.
+hc는 같은 공식 dori 소스 설치의 `src/runtime/hc`를 불러옵니다.
+스크립트 디렉터리의 실제 경로에서 `../../../../src/runtime`을 찾으며, 별도 배치는
+`DORI_RUNTIME_DIR=/absolute/path/to/dori/src/runtime`으로 지정합니다.
+새 의존성은 추가하지 않습니다.
+
+설치된 dori는 `config.laneRuntime`을 `DORI_RUNTIME`보다 우선합니다.
+이 값이 `LANE_RUNTIME` 선택과 충돌하면 lane-control은 원본 옆에 권한 0600의
+`.lane-control-<random>.json` 사본을 만들어 그 launch에만 적용합니다.
+원본 설정과 token home은 유지합니다. 사본은 실행 중 lane의 `DORI_CONFIG`로 필요하므로 보관됩니다.
+해당 config 디렉터리는 쓰기 가능해야 하며, 그 lane이 종료된 뒤 사본을 삭제할 수 있습니다.
 
 ```bash
 git clone https://github.com/GunP4ng/lane-control
@@ -183,7 +226,7 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 
 `--command`는 허용 목록에 정확히 맞는 단일 행 슬래시 명령만 pane을 건드리기 전에 허용합니다.
 허용 형식은 `/model <provider/model>`, `/account <provider> pin <name>`, `/fast on|off`뿐입니다.
-명령은 지시 마커 없이 `herdr pane run`(HERDR_GATED=1)으로 그대로 전달하고, 화면 푸터에서 효과를 확인합니다.
+명령은 지시 마커 없이 herdr의 `pane run` 또는 hc의 공식 dori 전달 경로로 그대로 전달하고, 화면 푸터에서 효과를 확인합니다.
 `/model`은 새 모델, `/account ... pin`은 `@<name>`, `/fast on`은 `⚡`, `/fast off`는 `⚡` 없음을 봅니다.
 `--timeout`(기본 60초) 안에 확인되면 `COMMAND_OK <pane> <command> <관찰된 푸터 조각>`과 exit 0,
 아니면 `COMMAND_UNCONFIRMED ...`와 non-zero로 끝납니다. 전달한 명령과 영수증은
@@ -268,13 +311,27 @@ lane-control recover [--state-dir DIR] [--boot-id ID]
 `cd <cwd> && ~/.bun/bin/omo --session <id>`로 다시 띄웁니다. pane이 다른 프로그램을 실행 중이면
 입력하지 않고 `SKIP ... occupied`로 남깁니다.
 
+hc lane은 기존 터미널이 사라진 경우에만 새 터미널을 만듭니다.
+기존 터미널은 셸이어도 초안을 보존하려고 건드리지 않습니다.
+같은 cwd의 세션 헤더와 UUID를 확인하고, session 값이 비었으면 lane 표식이 있는
+세션을 하나만 찾을 때 복구합니다. 새 터미널에서도 같은 `omo --session <id>`를 실행하며,
+레지스트리의 다른 필드를 보존해 `pane`, `sessionRef.id`, `session`만 바꿉니다.
+생성 중 lane이 종료·중단되거나 ref가 바뀌면 새 터미널을 닫고 덮어쓰지 않습니다.
+공식 레지스트리에는 프로세스 간 CAS가 없으므로 복구 중 다른 writer로 같은 레코드를 변경하지 마세요.
+hc만 있는 레지스트리에는 herdr 서버가 필요하지 않습니다.
+omo 경로는 `~/.local/bin/omo`를 먼저 쓰고, 없으면 `~/.bun/bin/omo`를 씁니다.
+터미널의 루트 셸만 종료했을 때는 native omo가 살아남을 수 있습니다.
+이 경우 native omo의 `This session is open in another process` 보호가 작동하며,
+복구기는 `FAILED reason=session_in_use`로 즉시 보고하고 takeover 질문에 자동으로 답하지 않습니다. 완전한 재부팅 복구 시험은
+원본 omo PID까지 사라진 상태에서 실행합니다.
+
 재개는 다음을 확인합니다.
 
 - `Resume <status> goal?` 선택 창은 Enter로 `Resume goal`을 고른 뒤 입력창이 비었는지와 턴이
   시작됐는지(`Working`/`Running` 표시 또는 `agent_status=working`)를 확인합니다.
-- `Goal paused`/`Goal blocked` 화면은 `/goal resume`을 보낸 뒤 같은 방식으로 확인합니다. 입력창에
-  글자가 남아 있으면 Enter를 다시 보내고, 그래도 남으면 `ctrl+u`로 입력창을 비운 뒤 `/goal resume`을
-  다시 넣습니다(총 3회 시도 후 `FAILED reason=prompt_not_cleared`).
+- `Goal paused`/`Goal blocked` 화면은 `/goal resume`을 보낸 뒤 같은 방식으로 확인합니다.
+  자신이 넣은 `/goal resume`이 남은 경우만 제한적으로 다시 제출합니다.
+  다른 글자가 보이면 `FAILED reason=draft_present`로 멈추고 사람의 초안을 지우지 않습니다.
 - goal 파일이 `active`인데 pane이 `idle`/`blocked`이고 턴이 없으면 `send`의 전달 확인 경로로
   `WSL 재시작 뒤 복구: 멈추기 전 단계부터 이어서 한다`를 보내 세션 기록 수신과 `Working`/`Running`
   또는 `agent_status=working`을 확인합니다.
@@ -320,11 +377,31 @@ dori 모듈/CLI와 격리된 레지스트리를 사용하며 실제 운영 lane�
 
 `~/.local/bin/wsl-health-check`가 있으면 원격 호출 전에 먼저 실행해 실패 시 exit 4로 멈춥니다. 없으면 원격으로 보내지 않고 로컬에서 띄웁니다.
 
+hc launch도 같은 SSH/WSL 경로로 대상의 CLI에 `LANE_RUNTIME=hc`를 넘깁니다.
+`hc:t7`은 대상 core의 주소이며 로컬 core의 같은 번호와 섞지 않습니다.
+`recover`는 복구할 기기의 로컬 서비스에서 실행합니다. 대상 기기의 hc 세션 선택이 별도라면
+그 서비스에도 같은 `HC_SESSION`과 XDG 경로가 필요합니다.
+
+### 두 기기 배포와 되돌리기
+
+1. 데스크탑 WSL에 같은 커밋의 lane-control과 hc 지원 공식 dori를 먼저 준비합니다.
+   Linux용 `hc`, native `omo`, `notes = false`, 서비스의 PATH/XDG/HC_SESSION을 확인합니다.
+   기존 herdr 레코드와 세션은 그대로 둡니다.
+2. 노트북에 같은 커밋을 배치하고 `LANE_SSH_HOST`, `LANE_WSL_DISTRO`, 대상 `LANE_REMOTE_BIN`을 확인합니다.
+   로컬 시험 후 원격의 새 시험 lane에만 `LANE_RUNTIME=hc`를 사용합니다.
+3. 적용 전 리드가 저장소 밖의 `~/.local/bin/lane-launch`, `lane-send`, `lane-status`, `lane-close`,
+   `LANE_CONTROL_BIN` 경로와 `hkeep.sh`/복구 서비스의 실제 호출 경로를 확인합니다.
+   기본 runtime을 전역 hc로 바꾸거나 이미 도는 herdr lane을 이전할 필요가 없습니다.
+4. 되돌릴 때 새 launch에서 `LANE_RUNTIME=hc`를 제거하면 새 lane은 다시 herdr입니다.
+   이미 연 hc lane은 이 버전으로 완료·종료한 뒤 실행 파일을 이전 커밋으로 되돌립니다.
+   이전 버전은 hc 레코드를 제어하지 못합니다. 사용자 세션·레코드를 일괄 삭제하지 않습니다.
+
 ## 하지 않는 것
 
 - **자동 로그인·계정 전환**: 하네스가 로그인을 요구하면 `STARTUP_BLOCKED`(exit 3)로 멈춥니다.
 - **임의의 신뢰 창 승인**: 신뢰 창은 화면에 보이는 경로 하나가 `cwd`와 정확히 같고 `Yes`가 선택돼 있을 때만 Enter를 한 번 보냅니다. `agy`·`codex`는 시작할 때 위의 전체 권한 옵션을 항상 사용하며, 별도로 나타나는 다른 질문에는 대신 답하지 않고 exit 3으로 멈춥니다. `recover`도 `Permission required` 질문 창을 자동 허용하지 않습니다.
-- **`herdr` 밖의 터미널**: `w<id>:p<id>` 형식의 `herdr` pane만 다룹니다.
+- **기타 runtime·라이브 이전**: herdr와 로컬 hc 주소만 다룹니다. `omo-host`, hc machine 주소,
+  라이브 herdr lane의 이전, doriterm 기기 연결과 리스너 변경은 포함하지 않습니다.
 - **lane 장부**: 등록·완료 판정·닫기는 공식 `dori`에 맡기고 따로 구현하지 않습니다.
 
 ## 주의할 점

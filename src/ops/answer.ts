@@ -1,6 +1,11 @@
 import { hasOmoQuestion, omoQuestionAnswered, readOmoQuestion } from "../adapters/omo-question.ts";
-import { herdrPaneRead, herdrPaneSendKeys, herdrPaneSendText } from "../exec.ts";
+import {
+  paneRead as herdrPaneRead,
+  paneSendKeys as herdrPaneSendKeys,
+  paneSendText as herdrPaneSendText,
+} from "../runtime.ts";
 import type { PaneInfo, Runner } from "../types.ts";
+import { parsePromptScreen } from "../screen.ts";
 
 interface AnswerContext {
   readonly pane: PaneInfo;
@@ -33,6 +38,11 @@ export async function runAnswer(ctx: AnswerContext): Promise<number> {
   // The question modal consumes keys, not the ordinary prompt's marker-prefixed message.
   // Space selects without the numeric shortcut's immediate submission, leaving room for a comment.
   if (!/(?:^|\n)\s*Ask user\s*·/.test(screen)) {
+    const prompt = parsePromptScreen(screen, { prefixes: ["❯"], borderPrefix: "─" });
+    if (prompt.typed) {
+      out("LANE_SEND_FAIL nothing sent: the input box already holds text");
+      return 1;
+    }
     await herdrPaneSendText(runner, pane.paneId, "/answer", env);
     await herdrPaneSendKeys(runner, pane.paneId, "enter", env);
     const expanded = await herdrPaneRead(runner, pane.paneId, env);

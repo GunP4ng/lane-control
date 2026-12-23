@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homeDir } from "../config.ts";
-import { herdrPaneRead, herdrPaneSendKeys } from "../exec.ts";
+import { paneRead, paneSendKeys } from "../runtime.ts";
 import { parsePromptScreen, stripAnsi } from "../screen.ts";
 import {
   type DeliveryContext,
@@ -128,12 +128,12 @@ export const omoAdapter: HarnessAdapter = {
     const matcher = new RegExp(`(?:effort ${effort}|:${effort})\\b`);
 
     for (let attempt = 0; attempt < 6; attempt++) {
-      const screen = stripAnsi(await herdrPaneRead(ctx.runner, ctx.paneId, ctx.env));
+      const screen = stripAnsi(await paneRead(ctx.runner, ctx.paneId, ctx.env));
       const tail = screen.split(/\r?\n/).slice(-6).join("\n");
       if (matcher.test(tail)) {
         return { ok: true, exitCode: 0, message: `EFFORT_OK ${ctx.key} ${effort}` };
       }
-      await herdrPaneSendKeys(ctx.runner, ctx.paneId, "shift+tab", ctx.env);
+      await paneSendKeys(ctx.runner, ctx.paneId, "shift+tab", ctx.env);
       await sleep(intervalMs);
     }
     return {

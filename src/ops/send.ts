@@ -4,29 +4,28 @@ import { detectAdapterForPane, getAdapter } from "../adapters/index.ts";
 import { readOmoWorkflowReceipt } from "../adapters/omo-workflow.ts";
 import {
   defaultRunner,
-  herdrPaneGet,
-  herdrPaneRead,
-  herdrPaneRun,
-  herdrPaneSendKeys,
-  herdrPaneSendText,
-  isHerdrPaneId,
   isRemoteDesktop,
   normalizePaneId,
 } from "../exec.ts";
+import {
+  paneGet as herdrPaneGet,
+  paneRead as herdrPaneRead,
+  paneSendKeys as herdrPaneSendKeys,
+  paneDeliver,
+  isHcPane,
+  isPaneId,
+} from "../runtime.ts";
 import type { PaneInfo, Runner } from "../types.ts";
 import { runAnswer } from "./answer.ts";
 import { markInstructionDelivered, recordQueuedInstruction } from "./pending-instructions.ts";
 import {
   appendCommandReceipt,
-  extractCommandFooter,
-  footerFragment,
   parseAllowedCommand,
   type ParsedCommand,
-  primaryFooterLine,
-  verifyCommandFooter,
 } from "./send-command.ts";
+import { runCommandMode } from "./command.ts";
 import { runRemoteSend } from "./send-remote.ts";
-import type { SendCommandOptions, SendOptions } from "./send-options.ts";
+import type { SendOptions } from "./send-options.ts";
 export type { SendCheckOptions, SendStopOptions, SendCommandOptions, SendLiveOptions, SendOptions } from "./send-options.ts";
 
 function makeMarker(): string {
@@ -79,9 +78,9 @@ export async function runSend(opts: SendOptions): Promise<number> {
   const sleep = opts.sleep ?? ((ms: number) => Bun.sleep(ms));
   const paneId = normalizePaneId(opts.pane);
 
-  if (!isHerdrPaneId(paneId)) {
+  if (!isPaneId(paneId)) {
     const prefix = opts.mode === "stop" ? "LANE_STOP_FAIL" : opts.mode === "command" ? "COMMAND_REFUSED" : "LANE_SEND_FAIL";
-    out(`${prefix} not a herdr pane id (hc terminals are not supported): ${opts.pane}`);
+    out(`${prefix} invalid pane address (expected w1:p3 or hc:t7): ${opts.pane}`);
     return opts.mode === "command" ? 2 : 1;
   }
 
@@ -253,8 +252,10 @@ export async function runSend(opts: SendOptions): Promise<number> {
       sinceMs: Date.now() + 60_000,
       env,
     });
-    if (preCheck.typed) {
-      out(`LANE_SEND_FAIL nothing sent: the input box already holds text: ${preCheck.typed.slice(0, 60)}`);
+    if (preCheck.typed || (isHcPane(paneId) && preCheck.typed === null)) {
+      out(`LANE_SEND_FAIL nothing sent: ${preCheck.typed
+        ? `the input box already holds text: ${preCheck.typed.slice(0, 60)}`
+        : "the input box is not visible"}`);
       return 1;
     }
 
@@ -266,8 +267,13 @@ export async function runSend(opts: SendOptions): Promise<number> {
     const payload = `${marker}\n${workflowBody}`;
     sinceMs = opts.workflow ? Date.now() : Date.now() - 5000;
 
-    await herdrPaneSendText(runner, paneId, payload, env);
-    await herdrPaneSendKeys(runner, paneId, "enter", env);
+    try {
+      await paneDeliver(runner, paneId, payload, env);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      out(`LANE_SEND_FAIL ${error.message}`);
+      return 1;
+    }
 
     // Lesson check: re-read screen after Enter; if unsent text still sits in the prompt box,
     // send one extra Enter and re-verify (never Escape).
@@ -292,7 +298,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
         return 3;
       }
       queuedDeadline = Date.now() + waitDeliverySec * 1000;
-    } else if (!firstCheck.logPath && firstCheck.typed) {
+    } else if (!isHcPane(paneId) && !firstCheck.logPath && firstCheck.typed) {
       await herdrPaneSendKeys(runner, paneId, "enter", env);
     }
   }
@@ -324,7 +330,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
       queuedDeadline ??= Date.now() + waitDeliverySec * 1000;
     }
     lastReason = verdict.reason ?? lastReason;
-    if (opts.mode === "send" && verdict.deliveryKey && !immediateDeliverySent) {
+    if (opts.mode === "send" && !isHcPane(paneId) && verdict.deliveryKey && !immediateDeliverySent) {
       await herdrPaneSendKeys(runner, paneId, verdict.deliveryKey, env);
       immediateDeliverySent = true;
       await sleep(pollIntervalMs);
@@ -342,68 +348,4 @@ export async function runSend(opts: SendOptions): Promise<number> {
   }
   out(sawQueued ? "LANE_SEND_QUEUED delivery not yet confirmed; do not resend" : `LANE_SEND_FAIL ${lastReason}`);
   return sawQueued ? 3 : 1;
-}
-
-async function runCommandMode(
-  opts: SendCommandOptions,
-  command: ParsedCommand,
-  paneId: string,
-  runner: Runner,
-  env: Readonly<Record<string, string | undefined>>,
-  out: (line: string) => void,
-  sleep: (ms: number) => Promise<void>,
-): Promise<number> {
-  const pane = await herdrPaneGet(runner, paneId, env);
-  if (!pane) {
-    out(`COMMAND_UNCONFIRMED ${paneId} ${opts.command} pane not found`);
-    return 1;
-  }
-  const adapter = detectAdapterForPane(pane, opts.harness);
-  const initialScreen = await herdrPaneRead(runner, paneId, env);
-  const preCheck = await adapter.verifyDelivery({
-    pane,
-    marker: "__LANE_COMMAND_PRECHECK__",
-    screenText: initialScreen,
-    sinceMs: Date.now() + 60_000,
-    env,
-  });
-  if (preCheck.typed) {
-    out(
-      `COMMAND_UNCONFIRMED ${paneId} ${opts.command} input box already holds text: ${preCheck.typed.slice(0, 60)}`,
-    );
-    return 1;
-  }
-  try {
-    await herdrPaneRun(runner, paneId, opts.command, env);
-  } catch (e) {
-    const receipt = `COMMAND_UNCONFIRMED ${paneId} ${opts.command} ${e instanceof Error ? e.message : String(e)}`;
-    out(receipt);
-    appendCommandReceipt(env, paneId, opts.command, receipt);
-    return 1;
-  }
-  const rawTimeout = opts.timeoutSec ?? Number(env.LANE_SEND_TIMEOUT ?? 60);
-  const timeoutSec = Number.isFinite(rawTimeout) ? Math.max(0, rawTimeout) : 60;
-  const pollIntervalMs = opts.pollIntervalMs ?? 2000;
-  const deadlineMs = Date.now() + Math.max(0, timeoutSec) * 1000;
-  let lastReason = "footer did not show the command effect";
-  let lastFooter = "";
-  for (;;) {
-    const screen = await herdrPaneRead(runner, paneId, env);
-    lastFooter = extractCommandFooter(screen, adapter.name);
-    const check = verifyCommandFooter(command, lastFooter);
-    if (check.ok) {
-      const receipt = `COMMAND_OK ${paneId} ${opts.command} ${check.fragment}`;
-      out(receipt);
-      appendCommandReceipt(env, paneId, opts.command, receipt);
-      return 0;
-    }
-    lastReason = check.reason;
-    if (Date.now() >= deadlineMs) break;
-    await sleep(pollIntervalMs);
-  }
-  const snippet = footerFragment(primaryFooterLine(lastFooter));
-  const receipt = `COMMAND_UNCONFIRMED ${paneId} ${opts.command} ${lastReason}${snippet ? ` (footer: ${snippet})` : ""}`;
-  out(receipt);
-  appendCommandReceipt(env, paneId, opts.command, receipt);
-  return 1;
 }

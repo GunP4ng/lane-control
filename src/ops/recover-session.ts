@@ -3,12 +3,15 @@ import { join } from "node:path";
 import { omoSessionDirForCwd } from "../adapters/omo.ts";
 import { homeDir } from "../config.ts";
 import { shellQuote } from "../exec.ts";
+import { paneProbe } from "../runtime.ts";
 import type { Runner } from "../types.ts";
 import { parseProcessShellOnly } from "./pane-state.ts";
+import { replaceHcTerminal } from "./recover-terminal.ts";
 
 type JsonRecord = Record<string, unknown>;
 
 export interface RecoverLaneRecord {
+  readonly file: string;
   readonly key: string;
   readonly status: string;
   readonly runtime: string;
@@ -64,6 +67,7 @@ export function readLaneRecords(stateDir: string): RecoverLaneRecord[] {
     const parsed = parseJsonText(readFileSync(file, "utf8"));
     if (!parsed) {
       records.push({
+        file,
         key: fallbackKey,
         status: "invalid",
         runtime: "",
@@ -92,10 +96,11 @@ export function readLaneRecords(stateDir: string): RecoverLaneRecord[] {
         ? laneText(parsed.pane)
         : String(refId);
     records.push({
+      file,
       key,
       status,
       runtime,
-      pane,
+      pane: runtime === "hc" && !pane.startsWith("hc:") ? `hc:${pane}` : pane,
       cwd: laneText(parsed.cwd),
       session: laneText(parsed.session),
     });
@@ -181,14 +186,24 @@ export async function prepareLane(
 ): Promise<PrepareLaneResult> {
   const { key } = record;
   if (!record.pane) return failed(`FAILED key=${key} missing-pane`, "missing-pane");
-  const proc = await ctx.runner(
-    ["herdr", "pane", "process-info", "--pane", record.pane],
-    { env: ctx.env, timeoutMs: 15_000 },
-  );
-  if (proc.code !== 0) return failed(`FAILED key=${key} missing-pane`, "missing-pane");
-  const shellOnly = parseProcessShellOnly(proc.stdout);
-  if (shellOnly === null || !shellOnly) {
-    return { kind: "skip", line: `SKIP key=${key} pane=${record.pane} occupied` };
+  let replaceTerminal = false;
+  if (record.runtime === "hc") {
+    const probe = await paneProbe(ctx.runner, record.pane, ctx.env);
+    replaceTerminal = probe.status === "gone";
+    if (!replaceTerminal) {
+      // Existing terminals may hold a person or their shell draft. Recovery only owns a fresh terminal.
+      return { kind: "skip", line: `SKIP key=${key} pane=${record.pane} occupied` };
+    }
+  } else {
+    const proc = await ctx.runner(
+      ["herdr", "pane", "process-info", "--pane", record.pane],
+      { env: ctx.env, timeoutMs: 15_000 },
+    );
+    if (proc.code !== 0) return failed(`FAILED key=${key} missing-pane`, "missing-pane");
+    const shellOnly = parseProcessShellOnly(proc.stdout);
+    if (shellOnly === null || !shellOnly) {
+      return { kind: "skip", line: `SKIP key=${key} pane=${record.pane} occupied` };
+    }
   }
 
   const cwd = record.cwd;
@@ -221,9 +236,11 @@ export async function prepareLane(
   const omoBin = existsSync(nativeOmo) ? nativeOmo : join(home, ".bun", "bin", "omo");
   const startCommand = `cd ${shellQuote(cwd)} && ${shellQuote(omoBin)} --session ${shellQuote(session)}`;
   const goalFile = join(sessionDir, "extensions", "goal", `${session}.json`);
+  const paneId = replaceTerminal ? await replaceHcTerminal(record, ctx, session) : record.pane;
+  if (paneId === null) return failed(`FAILED key=${key} registry-changed`, "registry-changed");
   return {
     kind: "ready",
-    paneId: record.pane,
+    paneId,
     session,
     goalFile,
     startCommand,

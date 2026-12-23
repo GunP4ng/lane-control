@@ -645,7 +645,7 @@ describe("lane-control recover safety and ported checks", () => {
     expect(fixture.reports).toHaveLength(4);
   });
 
-  test("occupied pane, closed lane and non-herdr lane are skipped without input", async () => {
+  test("occupied pane, closed lane and unsupported runtime are skipped without input", async () => {
     const occupied = createFixture({
       key: "occupied-lane",
       screen: permissionScreen,
@@ -665,18 +665,18 @@ describe("lane-control recover safety and ported checks", () => {
       laneOverrides: { status: "closed" },
     });
     writeFileSync(
-      join(inactive.stateDir, "lanes", "hc-lane.json"),
+      join(inactive.stateDir, "lanes", "host-lane.json"),
       JSON.stringify({
-        key: "hc-lane",
+        key: "host-lane",
         status: "working",
-        cwd: "/tmp/hc-lane",
-        sessionRef: { runtime: "hc", id: "hc-pane" },
+        cwd: "/tmp/host-lane",
+        sessionRef: { runtime: "omo-host", id: SESSION_ID },
       }),
     );
     const inactiveResult = await runFixtureRecover(inactive);
     expect(inactiveResult.code).toBe(0);
     expect(inactiveResult.lines).toContain("SKIP key=closed-lane status=closed");
-    expect(inactiveResult.lines).toContain("SKIP key=hc-lane runtime=hc");
+    expect(inactiveResult.lines).toContain("SKIP key=host-lane runtime=omo-host");
     expect(inactive.allCalls.some((args) => args[2] === "process-info")).toBe(false);
   });
 

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { herdrPaneGet, herdrPaneRead, herdrPaneRun, herdrPaneSendKeys } from "../exec.ts";
+import { paneGet, paneRead, paneRun, paneSendKeys } from "../runtime.ts";
 import type { Runner } from "../types.ts";
 import { CONTINUATION_MESSAGE, evaluateRecoveryScreen } from "./recover-screen.ts";
 import { runSend } from "./send.ts";
@@ -78,7 +78,7 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
     if (poll > 0) await ctx.sleep(ctx.pollIntervalMs);
     let screenText: string;
     try {
-      screenText = await herdrPaneRead(ctx.runner, ctx.paneId, ctx.env, {
+      screenText = await paneRead(ctx.runner, ctx.paneId, ctx.env, {
         source: "detection",
         lines: 35,
       });
@@ -87,15 +87,24 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
       ctx.emit(`PANE_READ_FAILED key=${ctx.key} pane=${ctx.paneId}`);
       return { ok: false, reason: "pane_read_failed", status: lastStatus };
     }
-    const live = await herdrPaneGet(ctx.runner, ctx.paneId, ctx.env);
+    const live = await paneGet(ctx.runner, ctx.paneId, ctx.env);
     lastStatus = live?.agentStatus ?? "unknown";
     const goalStatus = readGoalStatus(ctx.goalFile);
     const screen = evaluateRecoveryScreen(screenText);
     const promptEmpty = screen.typed === "";
     const sinceAction = poll - lastActionPoll;
 
+    if (screen.sessionInUse) {
+      return { ok: false, reason: "session_in_use", status: lastStatus };
+    }
     if (screen.permissionPrompt) {
       return { ok: false, reason: "permission_prompt", status: lastStatus };
+    }
+    const ownCommand = resumeMode === "command" && screen.typed === "/goal resume";
+    const dialogSelection = screen.dialogVisible &&
+      /^Resume goal(?: Leave stopped)?$/.test(screen.typed ?? "");
+    if (screen.typed && !ownCommand && !dialogSelection) {
+      return { ok: false, reason: "draft_present", status: lastStatus };
     }
     const turnStarted = lastStatus === "working" || screen.turnStartedVisible;
     if (goalStatus === "active" && promptEmpty && turnStarted) {
@@ -104,7 +113,7 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
 
     if (resumeMode === "none" && !continuationSent) {
       if (screen.dialogVisible) {
-        await herdrPaneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
+        await paneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
         resumeMode = "dialog";
         resumeAttempts = 1;
         lastActionPoll = poll;
@@ -117,7 +126,7 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
         promptEmpty &&
         !turnStarted
       ) {
-        await herdrPaneRun(ctx.runner, ctx.paneId, "/goal resume", ctx.env);
+        await paneRun(ctx.runner, ctx.paneId, "/goal resume", ctx.env);
         resumeMode = "command";
         resumeAttempts = 1;
         lastActionPoll = poll;
@@ -154,12 +163,12 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
       }
       let action: string;
       if (!enterRetryUsed) {
-        await herdrPaneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
+        await paneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
         enterRetryUsed = true;
         action = "enter";
       } else {
-        await herdrPaneSendKeys(ctx.runner, ctx.paneId, "ctrl+u", ctx.env);
-        await herdrPaneRun(ctx.runner, ctx.paneId, "/goal resume", ctx.env);
+        await paneSendKeys(ctx.runner, ctx.paneId, "ctrl+u", ctx.env);
+        await paneRun(ctx.runner, ctx.paneId, "/goal resume", ctx.env);
         resumeMode = "command";
         action = "clear-reenter";
       }
@@ -174,7 +183,7 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
       if (resumeAttempts >= MAX_RESUME_ATTEMPTS) {
         return { ok: false, reason: "resume_dialog_unconfirmed", status: lastStatus };
       }
-      await herdrPaneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
+      await paneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
       resumeAttempts++;
       lastActionPoll = poll;
       ctx.emit(`RESUME_RETRY key=${ctx.key} attempt=${resumeAttempts} action=enter`);
@@ -190,7 +199,7 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
         if (resumeAttempts >= MAX_RESUME_ATTEMPTS) {
           return { ok: false, reason: "resume_not_confirmed", status: lastStatus };
         }
-        await herdrPaneRun(ctx.runner, ctx.paneId, "/goal resume", ctx.env);
+        await paneRun(ctx.runner, ctx.paneId, "/goal resume", ctx.env);
         resumeAttempts++;
         lastActionPoll = poll;
         ctx.emit(`RESUME_RETRY key=${ctx.key} attempt=${resumeAttempts} action=command`);

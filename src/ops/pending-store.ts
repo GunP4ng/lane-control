@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { homeDir } from "../config.ts";
 import type { HarnessName } from "../types.ts";
+import { storedPaneAddress } from "../runtime.ts";
 
 export type PendingStatus = "pending" | "delivered";
 export type InstructionReportKind = "instruction_delivered" | "instruction_lost_on_done";
@@ -185,9 +186,10 @@ export function readLaneSummary(
   }
   if (!isRecord(parsed)) return null;
   const sessionRef = isRecord(parsed.sessionRef) ? parsed.sessionRef : undefined;
-  const pane = typeof sessionRef?.id === "string"
-    ? sessionRef.id
-    : typeof parsed.pane === "string" ? parsed.pane : null;
+  const pane = storedPaneAddress({
+    runtime: typeof sessionRef?.runtime === "string" ? sessionRef.runtime : undefined,
+    id: typeof sessionRef?.id === "string" ? sessionRef.id : undefined,
+  }, typeof parsed.pane === "string" ? parsed.pane : "") || null;
   return {
     key: typeof parsed.key === "string" ? parsed.key : key,
     cwd: typeof parsed.cwd === "string" ? parsed.cwd : null,
@@ -216,9 +218,10 @@ export function findLaneKeyForPane(
     if (!isRecord(parsed)) continue;
     const key = typeof parsed.key === "string" ? parsed.key : name.slice(0, -".json".length);
     const sessionRef = isRecord(parsed.sessionRef) ? parsed.sessionRef : undefined;
-    const ref = typeof sessionRef?.id === "string"
-      ? sessionRef.id
-      : typeof parsed.pane === "string" ? parsed.pane : null;
+    const ref = storedPaneAddress({
+      runtime: typeof sessionRef?.runtime === "string" ? sessionRef.runtime : undefined,
+      id: typeof sessionRef?.id === "string" ? sessionRef.id : undefined,
+    }, typeof parsed.pane === "string" ? parsed.pane : "");
     if (ref !== paneId) continue;
     all.push(key);
     if (typeof parsed.closedAt !== "string" && parsed.status !== "closed") open.push(key);

@@ -1,5 +1,5 @@
 import { resolveOmpAgentStatus } from "../adapters/omp.ts";
-import { herdrPaneGet, herdrPaneRead } from "../exec.ts";
+import { paneGet as herdrPaneGet, paneRead as herdrPaneRead, isHcPane } from "../runtime.ts";
 import type { Runner } from "../types.ts";
 
 export type PaneState = "missing" | "shell" | "working" | "idle" | "blocked" | "done" | "unknown";
@@ -40,6 +40,20 @@ export async function inspectPaneState(
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<PaneState> {
   if (!paneId) return "missing";
+  if (isHcPane(paneId)) {
+    try {
+      const pane = await herdrPaneGet(runner, paneId, env);
+      if (!pane) return "missing";
+      switch (pane.agentStatus) {
+        case "shell": case "working": case "idle": case "blocked": case "done":
+          return pane.agentStatus;
+        default: return "unknown";
+      }
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      return "unknown";
+    }
+  }
   let proc;
   try {
     proc = await runner(["herdr", "pane", "process-info", "--pane", paneId], {
