@@ -19,6 +19,7 @@ type WatchState = {
   initialized: boolean;
   cursors: Record<string, WatchCursor>;
   questions: string[];
+  stalls: Record<string, string>;
 };
 
 export interface WatchOptions {
@@ -27,6 +28,7 @@ export interface WatchOptions {
   readonly adopt?: string;
   readonly intervalSec: number;
   readonly lateAfterSec: number;
+  readonly stallAfterSec: number;
   readonly env: Env;
   readonly runner?: Runner;
   /** Must throw when the line could not be written: the cursor moves only after it returns. */
@@ -45,7 +47,7 @@ function oneLine(text: string): string {
 }
 
 function loadState(path: string): WatchState {
-  if (!existsSync(path)) return { initialized: false, cursors: {}, questions: [] };
+  if (!existsSync(path)) return { initialized: false, cursors: {}, questions: [], stalls: {} };
   const value: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (typeof value !== "object" || value === null || !("cursors" in value) || typeof value.cursors !== "object" ||
     value.cursors === null || !("initialized" in value) || typeof value.initialized !== "boolean") {
@@ -59,7 +61,17 @@ function loadState(path: string): WatchState {
   }
   const questions = "questions" in value && Array.isArray(value.questions)
     ? value.questions.filter((entry): entry is string => typeof entry === "string") : [];
-  return { initialized: value.initialized, cursors, questions };
+  const stalls: Record<string, string> = {};
+  if ("stalls" in value && value.stalls !== undefined) {
+    if (typeof value.stalls !== "object" || value.stalls === null || Array.isArray(value.stalls)) {
+      throw new Error(`invalid watch stalls: ${path}`);
+    }
+    for (const [lane, key] of Object.entries(value.stalls)) {
+      if (typeof key !== "string") throw new Error(`invalid watch stall for ${lane}: ${path}`);
+      stalls[lane] = key;
+    }
+  }
+  return { initialized: value.initialized, cursors, questions, stalls };
 }
 
 function saveState(path: string, state: WatchState): void {
@@ -77,7 +89,10 @@ export function reportLine(lane: string, msg: Extract<WatchMessage, { t: "record
 type SourceCommand = { readonly argv: readonly string[]; readonly env: Env; readonly preamble: string };
 
 async function sourceCommand(source: string, opts: WatchOptions, runner: Runner): Promise<SourceCommand> {
-  const emitArgs = ["watch", "--emit", "--interval", String(opts.intervalSec), "--late-after", String(opts.lateAfterSec)];
+  const emitArgs = [
+    "watch", "--emit", "--interval", String(opts.intervalSec), "--late-after", String(opts.lateAfterSec),
+    "--stall-after", String(opts.stallAfterSec),
+  ];
   const env = resolveHostEnvironment({ ...opts.env, LANE_HOST: source });
   if (!isRemoteHost(env)) return { argv: [process.execPath, CLI, ...emitArgs], env: { ...env, LANE_HOST: "local" }, preamble: "" };
   if (!await checkRemoteHealth(runner, { ...env, WSL_HEALTH_HOST: env.LANE_SSH_HOST, WSL_HEALTH_DISTRO: env.LANE_WSL_DISTRO ?? "Ubuntu-24.04" })) {
@@ -158,6 +173,16 @@ async function watchSource(source: string, opts: WatchOptions): Promise<void> {
         const kept = state.questions.filter((key) => current.includes(key));
         if (kept.length !== state.questions.length) {
           state.questions = kept;
+          saveState(path, state);
+        }
+        return;
+      }
+      case "stalled": {
+        for (const item of msg.items) {
+          if (state.stalls[item.lane] === item.key) continue;
+          const line = item.line ? ` ${oneLine(item.line).slice(0, TEXT_LIMIT)}` : "";
+          opts.out(`DSTALL ${item.lane} ${item.minutes}${line}`);
+          state.stalls[item.lane] = item.key;
           saveState(path, state);
         }
         return;
@@ -257,7 +282,11 @@ export async function runWatch(opts: WatchOptions): Promise<void> {
   await Promise.all(opts.sources.map((source) => watchSource(source, opts)));
 }
 
-export async function runWatchEmit(args: { readonly intervalSec: number; readonly lateAfterSec: number }): Promise<number> {
+export async function runWatchEmit(args: {
+  readonly intervalSec: number;
+  readonly lateAfterSec: number;
+  readonly stallAfterSec: number;
+}): Promise<number> {
   const reader = Bun.stdin.stream().getReader();
   const decoder = new TextDecoder();
   let first = "";
@@ -276,7 +305,13 @@ export async function runWatchEmit(args: { readonly intervalSec: number; readonl
   const write = (msg: WatchMessage) => {
     writeSync(1, `${JSON.stringify(msg)}\n`);
   };
-  const emitter = await WatchEmitter.start({ env: process.env, runner: defaultRunner, write, lateAfterMs: args.lateAfterSec * 1000 }, init);
+  const emitter = await WatchEmitter.start({
+    env: process.env,
+    runner: defaultRunner,
+    write,
+    lateAfterMs: args.lateAfterSec * 1000,
+    stallAfterMs: args.stallAfterSec * 1000,
+  }, init);
   while (!closed) {
     await emitter.tick();
     await Promise.race([Bun.sleep(args.intervalSec * 1000), eof]);
@@ -291,6 +326,7 @@ export async function runWatchCli(argv: readonly string[]): Promise<number> {
   let adopt: string | undefined;
   let intervalSec = 15;
   let lateAfterSec = 600;
+  let stallAfterSec = 1800;
   const seconds = (flag: string, value: string | undefined): number => {
     const parsed = Number(value);
     if (value === undefined || !Number.isFinite(parsed) || parsed <= 0) throw new Error(`${flag} needs a positive number of seconds`);
@@ -305,9 +341,10 @@ export async function runWatchCli(argv: readonly string[]): Promise<number> {
     else if (arg === "--adopt-cursor") { if (!value) throw new Error("missing value for --adopt-cursor"); adopt = value; i++; }
     else if (arg === "--interval") { intervalSec = seconds(arg, value); i++; }
     else if (arg === "--late-after") { lateAfterSec = seconds(arg, value); i++; }
+    else if (arg === "--stall-after") { stallAfterSec = seconds(arg, value); i++; }
     else throw new Error(`unknown watch option: ${arg}`);
   }
-  if (emit) return runWatchEmit({ intervalSec, lateAfterSec });
+  if (emit) return runWatchEmit({ intervalSec, lateAfterSec, stallAfterSec });
   const controller = new AbortController();
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, () => controller.abort());
   await runWatch({
@@ -316,6 +353,7 @@ export async function runWatchCli(argv: readonly string[]): Promise<number> {
     ...(adopt ? { adopt } : {}),
     intervalSec,
     lateAfterSec,
+    stallAfterSec,
     env: process.env,
     out: (line) => {
       writeSync(1, `${line}\n`);

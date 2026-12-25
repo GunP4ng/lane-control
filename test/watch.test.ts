@@ -4,6 +4,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
+import { lastMeaningfulLine, stallInfo } from "../src/ops/watch-stall.ts";
 import { namedHostsFixture } from "./fixtures/named-hosts.ts";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
@@ -39,6 +40,7 @@ printf '%s\\n' "$*" >> "$HOME/hc-calls.log"
 case "$2" in
   ls) cat "$HOME/hc-ls.json" ;;
   get) cat "$HOME/hc-get-$3.json" ;;
+  read) cat "$HOME/hc-read-$3.json" ;;
   *) printf '{}\\n' ;;
 esac
 `);
@@ -54,6 +56,26 @@ esac
   };
   const report = (lane: string, text: string, kind = "milestone") =>
     appendFileSync(journal(lane), `${JSON.stringify({ type: "report", key: lane, kind, text, at: new Date().toISOString() })}\n`);
+  const reportAt = (lane: string, text: string, atMs: number, kind = "milestone") =>
+    appendFileSync(journal(lane), `${JSON.stringify({ type: "report", key: lane, kind, text, at: new Date(atMs).toISOString() })}\n`);
+  const lane = (key: string, input: { readonly terminal?: string; readonly status?: string; readonly closedAt?: string } = {}) => {
+    writeFileSync(join(state, "lanes", `${key}.json`), JSON.stringify({
+      key,
+      status: input.status ?? "working",
+      ...(input.closedAt ? { closedAt: input.closedAt } : {}),
+      sessionRef: { runtime: "hc", id: input.terminal ?? key },
+      pane: input.terminal ?? key,
+    }));
+  };
+  const hcList = (rows: readonly { readonly address: string; readonly status: string }[]) =>
+    writeFileSync(join(root, "hc-ls.json"), JSON.stringify({ terminals: rows }));
+  const hcGet = (address: string, input: { readonly state?: string; readonly statusMs?: number | null; readonly createdMs?: number }) =>
+    writeFileSync(join(root, `hc-get-${address}.json`), JSON.stringify({
+      address, state: "live", created_ms: input.createdMs ?? 0, status_ms: input.statusMs ?? null,
+      status: { app: "omo", state: input.state ?? "idle" },
+    }));
+  const hcRead = (address: string, text: string) =>
+    writeFileSync(join(root, `hc-read-${address}.json`), JSON.stringify({ complete: true, how: "screen", text }));
   const watch = (...args: string[]) => {
     const child = Bun.spawn([process.execPath, CLI, "watch", "--state-dir", watchState, "--interval", "0.2", ...args], {
       env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
@@ -85,7 +107,7 @@ esac
   };
   const hcCalls = () => existsSync(join(root, "hc-calls.log"))
     ? readFileSync(join(root, "hc-calls.log"), "utf8").split("\n").filter((line) => line.startsWith("--json ls")).length : 0;
-  return { root, state, env, journal, report, watch, hcCalls };
+  return { root, state, env, journal, report, reportAt, lane, hcList, hcGet, hcRead, watch, hcCalls };
 }
 
 const reports = (lines: readonly string[]) => lines.filter((line) => line.startsWith("DREPORT "));
@@ -304,4 +326,110 @@ test("a configured remote host is read over its SSH/WSL route with the receiver 
   await reading;
   expect(lines.filter((line) => line.startsWith("DREPORT "))).toEqual(["DREPORT remote-lane done 원격 완료"]);
   expect(JSON.parse(readFileSync(join(stateDir, "workstation.json"), "utf8")).cursors["remote-lane"].line).toBe(2);
+});
+
+test("an hc lane idle past the limit since its last report and screen activity is reported once", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const minute = 60_000;
+  f.lane("quiet", { terminal: "t1" });
+  f.reportAt("quiet", "last progress", start - 41 * minute);
+  f.hcList([{ address: "t1", status: "idle" }]);
+  f.hcGet("t1", { state: "idle", statusMs: start - 50 * minute, createdMs: start - 90 * minute });
+  f.hcRead("t1", "\n  previous line\n\n────\n❯\n────\nthe last meaningful line\n\n");
+  const stalls = (lines: readonly string[]) => lines.filter((line) => line.startsWith("DSTALL "));
+  const first = f.watch("--stall-after", "1800");
+  await waitFor("first stall", () => stalls(first.lines).length === 1);
+  const firstPass = f.hcCalls();
+  await waitFor("three ticks", () => f.hcCalls() >= firstPass + 3);
+  await first.stop();
+  expect(stalls(first.lines)).toEqual(["DSTALL quiet 41 the last meaningful line"]);
+  const second = f.watch("--stall-after", "1800");
+  const secondPass = f.hcCalls();
+  await waitFor("restart ticks", () => f.hcCalls() >= secondPass + 3);
+  await second.stop();
+  expect(stalls(second.lines)).toEqual([]);
+});
+
+test("a lane reporting while it waits on background work and one with recent screen activity are not reported", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const minute = 60_000;
+  f.lane("waiting", { terminal: "t1" });
+  f.reportAt("waiting", "tests still running", start - 2 * minute);
+  f.hcGet("t1", { state: "idle", statusMs: start - 50 * minute, createdMs: start - 90 * minute });
+  f.hcRead("t1", "waiting for background tests\n❯\n");
+  f.lane("active-screen", { terminal: "t2" });
+  f.reportAt("active-screen", "last report", start - 50 * minute);
+  f.hcGet("t2", { state: "idle", statusMs: start - 2 * minute, createdMs: start - 90 * minute });
+  f.hcRead("t2", "screen changed recently\n❯\n");
+  f.hcList([{ address: "t1", status: "idle" }, { address: "t2", status: "idle" }]);
+  const w = f.watch();
+  const firstPass = f.hcCalls();
+  await waitFor("three ticks", () => f.hcCalls() >= firstPass + 3);
+  await w.stop();
+  expect(w.lines.filter((line) => line.startsWith("DSTALL "))).toEqual([]);
+});
+
+test("a lane that works again and stops again is reported a second time", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const minute = 60_000;
+  f.lane("quiet", { terminal: "t1" });
+  f.reportAt("quiet", "last progress", start - 50 * minute);
+  f.hcList([{ address: "t1", status: "idle" }]);
+  f.hcGet("t1", { state: "idle", statusMs: start - 60 * minute, createdMs: start - 90 * minute });
+  f.hcRead("t1", "first stall line\n❯\n");
+  const w = f.watch();
+  const stalls = () => w.lines.filter((line) => line.startsWith("DSTALL "));
+  await waitFor("first stall", () => stalls().length === 1);
+  f.hcList([{ address: "t1", status: "working" }]);
+  f.hcGet("t1", { state: "working", statusMs: start - 30 * minute, createdMs: start - 90 * minute });
+  const resumed = f.hcCalls();
+  await waitFor("working seen", () => f.hcCalls() >= resumed + 2);
+  f.hcList([{ address: "t1", status: "idle" }]);
+  f.hcGet("t1", { state: "idle", statusMs: start - 35 * minute, createdMs: start - 90 * minute });
+  f.hcRead("t1", "second stall line\n❯\n");
+  await waitFor("second stall", () => stalls().length === 2);
+  await w.stop();
+  expect(stalls()).toEqual(["DSTALL quiet 50 first stall line", "DSTALL quiet 35 second stall line"]);
+});
+
+test("paused, closed and done-claimed lanes are not reported as stalled", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const old = start - 60 * 60_000;
+  f.lane("paused", { terminal: "t1", status: "paused" });
+  f.lane("closed", { terminal: "t2", status: "working", closedAt: new Date(old).toISOString() });
+  f.lane("claimed", { terminal: "t3", status: "done-claimed" });
+  f.lane("verified", { terminal: "t4", status: "verified-done" });
+  for (const address of ["t1", "t2", "t3", "t4"]) {
+    f.hcGet(address, { state: "idle", statusMs: old, createdMs: old });
+    f.hcRead(address, "old screen\n");
+  }
+  f.hcList(["t1", "t2", "t3", "t4"].map((address) => ({ address, status: "idle" })));
+  const w = f.watch();
+  const firstPass = f.hcCalls();
+  await waitFor("three ticks", () => f.hcCalls() >= firstPass + 3);
+  await w.stop();
+  expect(w.lines.filter((line) => line.startsWith("DSTALL "))).toEqual([]);
+});
+
+test("stall age uses the newer of the idle start and last kind report with an injected clock", () => {
+  const now = Date.parse("2026-12-26T00:00:00.000Z");
+  const limit = 30 * 60_000;
+  const hour = 60 * 60_000;
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - 40 * 60_000, reportMs: now - 31 * 60_000, createdMs: now - hour }))
+    .toEqual({ key: String(now - 31 * 60_000), minutes: 31 });
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - 40 * 60_000, reportMs: now - 29 * 60_000, createdMs: now - hour })).toBeNull();
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - 29 * 60_000, reportMs: now - 40 * 60_000, createdMs: now - hour })).toBeNull();
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - limit, reportMs: null, createdMs: now - hour }))
+    .toEqual({ key: String(now - limit), minutes: 30 });
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: null, reportMs: null, createdMs: now - 45 * 60_000 }))
+    .toEqual({ key: String(now - 45 * 60_000), minutes: 45 });
+});
+
+test("the last meaningful screen line skips blank lines, borders and an empty prompt", () => {
+  expect(lastMeaningfulLine("\n  progress line  \n\n────\n❯\n────\n\n last footer   line \n\n")).toBe("last footer line");
+  expect(lastMeaningfulLine("────\n❯\n────\n")).toBe("");
 });

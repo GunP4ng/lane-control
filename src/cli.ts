@@ -30,9 +30,10 @@ Usage:
   lane-control status [key] [--all] [--host NAME]
   lane-control recover [--state-dir DIR] [--boot-id ID]
     Resume working herdr lanes after a host restart and verify prompt submission / turn start
-  lane-control watch [--host NAME]... [--state-dir DIR] [--adopt-cursor DIR] [--interval SEC] [--late-after SEC]
+  lane-control watch [--host NAME]... [--state-dir DIR] [--adopt-cursor DIR] [--interval SEC] [--late-after SEC] [--stall-after SEC]
     Run on the receiving computer: one line per lane report (DREPORT), open question or permission
-    dialog (DQUESTION), late or later-delivered instruction (DINSTR) and watch problem (DWATCH)
+    dialog (DQUESTION), silent idle hc lane (DSTALL, after --stall-after seconds, default 1800),
+    late or later-delivered instruction (DINSTR) and watch problem (DWATCH)
 `;
 
 function parseHarness(value: string | undefined): HarnessName {
