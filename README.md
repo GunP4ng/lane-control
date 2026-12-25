@@ -212,8 +212,10 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 
 `LANE_SEND_QUEUED`로 끝난 지시는 `<stateDir>/lanes/<key>/pending-instructions.json`에
 마커, 접수 시각, 지시 파일 경로와 함께 `pending`으로 기록됩니다. 이후 같은 lane 세션 기록에서
-마커가 사용자 메시지로 확인되면(`send --verify` 또는 `lane-status`) 기록이 `delivered`로 바뀌고
-`reports.jsonl`에 `kind=instruction_delivered` 보고가 남아 기존 보고 감시가 리드에게 보여 줍니다.
+마커가 사용자 메시지로 확인되면(`send --verify`, `lane-status`, `watch`) 기록이 `delivered`로 바뀌고
+`reports.jsonl`에 `kind=instruction_delivered` 보고가 남습니다. `watch`는 이 확인을 주기적으로 돌리고,
+정한 시간(`--late-after`, 기본 600초) 안에 기록에 나타나지 않은 지시를 `kind=instruction_late`로 한 번 남깁니다.
+두 보고 모두 `watch`가 `DINSTR` 줄로 리드에게 보여 줍니다. 늦은 지시를 저절로 다시 보내지는 않습니다.
 
 `--answer`는 omo 세션의 미완료 `request_user_input`/`ask_user_question`과 완료 이벤트를
 읽습니다. 세션 기록을 찾을 수 없을 때는 상태줄의 `waiting_human · question`,
@@ -354,6 +356,38 @@ if ! lane-control recover 8>&- >> "$log" 2>&1; then
 
 개발 검증: `bun test --timeout 30000`. `test/lifecycle.test.ts`는 설치된 공식
 dori 모듈/CLI와 격리된 레지스트리를 사용하며 실제 운영 lane은 닫지 않습니다.
+
+### 5) 받는 컴퓨터에서 보고·질문·늦은 지시 받기 (`watch`)
+
+```bash
+# 받는 컴퓨터(리드)에서 켜 둔다. --host마다 하나의 연결을 열고, 없으면 local만 본다.
+lane-control watch --host local --host desktop
+
+# 처음 켤 때 기존 보고 감시의 커서를 이어받는다 (경로는 보내는 쪽 컴퓨터의 경로)
+lane-control watch --host desktop --adopt-cursor '~/.dori/state/lead-report-cursor'
+```
+
+한 줄에 하나씩 네 가지를 출력합니다.
+
+| 앞머리 | 뜻 |
+| --- | --- |
+| `DREPORT <lane> <kind> <text>` | 레인 보고. 기존 보고 감시와 같은 모양이라 `^DREPORT ` 필터를 그대로 쓴다 |
+| `DQUESTION <lane> <kind> <msg>` | hc 레인이 질문·허가 창에 막힘(`blocked`, `kind`는 `question`/`permission` 등). 같은 창은 한 번만 |
+| `DINSTR <lane> <kind> <text>` | 늦은 지시(`instruction_late`)와 그 뒤의 전달(`instruction_delivered`), 닫힐 때 남은 지시 |
+| `DWATCH <host> <내용>` | 깨진 보고 줄, 끊긴 연결, hc 조회 실패 같은 watch 자체의 문제. 같은 문제는 한 번만 |
+
+- 어디까지 받았는지는 받는 쪽만 적습니다. 보내는 쪽(`watch --emit`)은 상태를 갖지 않고, 받는 쪽이 알려 준
+  위치부터 (레인, 줄 번호, 내용)을 읽어 줍니다. 받는 쪽은 자기 출력에 쓰기가 성공한 뒤에만 커서를 올립니다.
+  그래서 끊어진 연결에 딸린 옛 읽기 프로세스가 남아 있어도 보고를 가로챌 수 없습니다.
+- 상태는 `--state-dir`(기본 `${XDG_STATE_HOME:-~/.local/state}/lane-control/watch/<host>.json`)에 있습니다.
+  처음 켜면 그때까지의 보고는 건너뛰고, 그 뒤에 생긴 레인은 첫 줄부터 읽습니다. 잘리거나 다시 쓰인
+  `reports.jsonl`은 처음부터 다시 읽습니다. 커서 형식은 기존 감시와 같은 `{line, digest}`입니다.
+- 연결이 끊기거나 보내는 쪽이 멈추면(주기의 세 배 + 30초 동안 소식이 없으면) watch가 다시 연결합니다.
+  보내는 쪽은 받는 쪽이 stdin을 닫거나 출력이 끊기면 끝나지만, 정확함은 그것에 기대지 않습니다.
+- 한 레인의 깨진 줄은 그 레인만 멈추고 `DWATCH`로 한 번 알립니다. 고쳐지면 그 줄부터 이어 읽습니다.
+- 원격 호스트는 위의 `--host` 설정(`desktop`, 설정한 이름)과 같은 SSH/WSL 경로를 씁니다.
+- `SIGTERM`/`SIGINT`로 끝내면 쓰던 줄과 커서 저장을 마친 뒤 끝납니다. 강제 종료(`SIGKILL`)가 쓰기와 저장
+  사이에 걸리면 그 한 줄이 다음에 한 번 더 나올 수 있습니다.
 
 ## 새 하네스 추가 방법
 

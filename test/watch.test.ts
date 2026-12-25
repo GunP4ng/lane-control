@@ -1,0 +1,307 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { Subprocess } from "bun";
+import { namedHostsFixture } from "./fixtures/named-hosts.ts";
+
+const CLI = resolve(import.meta.dir, "../src/cli.ts");
+const roots: string[] = [];
+const children: Subprocess[] = [];
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+async function waitFor<T>(what: string, probe: () => T | undefined | false, ms = 20_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(20);
+  }
+}
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "lane-watch-"));
+  roots.push(root);
+  const state = join(root, ".dori/state");
+  const bin = join(root, "bin");
+  mkdirSync(join(state, "lanes"), { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "hc"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/hc-calls.log"
+case "$2" in
+  ls) cat "$HOME/hc-ls.json" ;;
+  get) cat "$HOME/hc-get-$3.json" ;;
+  *) printf '{}\\n' ;;
+esac
+`);
+  chmodSync(join(bin, "hc"), 0o755);
+  const env = {
+    ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, LANE_HOST: "local", LANE_IN_REMOTE: "",
+    DORI_STATE_DIR: state, OMO_SESSIONS_DIR: join(root, "sessions"),
+  };
+  const watchState = join(root, "watch-state");
+  const journal = (lane: string) => {
+    mkdirSync(join(state, "lanes", lane), { recursive: true });
+    return join(state, "lanes", lane, "reports.jsonl");
+  };
+  const report = (lane: string, text: string, kind = "milestone") =>
+    appendFileSync(journal(lane), `${JSON.stringify({ type: "report", key: lane, kind, text, at: new Date().toISOString() })}\n`);
+  const watch = (...args: string[]) => {
+    const child = Bun.spawn([process.execPath, CLI, "watch", "--state-dir", watchState, "--interval", "0.2", ...args], {
+      env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    children.push(child);
+    const lines: string[] = [];
+    const reading = (async () => {
+      let buffered = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of child.stdout) {
+        buffered += decoder.decode(chunk, { stream: true });
+        let newline: number;
+        while ((newline = buffered.indexOf("\n")) >= 0) {
+          lines.push(buffered.slice(0, newline));
+          buffered = buffered.slice(newline + 1);
+        }
+      }
+    })();
+    const initialized = () => waitFor("first watch pass", () => {
+      const file = join(watchState, "local.json");
+      return existsSync(file) && JSON.parse(readFileSync(file, "utf8")).initialized === true;
+    });
+    const stop = async () => {
+      child.kill("SIGTERM");
+      expect(await child.exited).toBe(0);
+      await reading;
+    };
+    return { child, lines, initialized, stop };
+  };
+  const hcCalls = () => existsSync(join(root, "hc-calls.log"))
+    ? readFileSync(join(root, "hc-calls.log"), "utf8").split("\n").filter((line) => line.startsWith("--json ls")).length : 0;
+  return { root, state, env, journal, report, watch, hcCalls };
+}
+
+const reports = (lines: readonly string[]) => lines.filter((line) => line.startsWith("DREPORT "));
+
+test("a reader left behind by a dropped connection cannot take reports from the receiver", async () => {
+  const f = fixture();
+  f.report("lane-a", "before start");
+  // The old collector's failure: a second reader on the same journals writes into a dead sink.
+  const orphan = Bun.spawn([process.execPath, CLI, "watch", "--emit", "--interval", "0.05"], {
+    env: f.env, stdin: "pipe", stdout: Bun.file("/dev/null"), stderr: "ignore",
+  });
+  children.push(orphan);
+  orphan.stdin.write(`${JSON.stringify({ initialized: true, cursors: {} })}\n`);
+  await orphan.stdin.flush();
+  const w = f.watch();
+  await w.initialized();
+  const expected: string[] = [];
+  for (let batch = 0; batch < 4; batch++) {
+    for (let i = 1; i <= 5; i++) {
+      const n = batch * 5 + i;
+      f.report("lane-a", `report ${n}`);
+      expected.push(`DREPORT lane-a milestone report ${n}`);
+    }
+    await waitFor(`batch ${batch}`, () => reports(w.lines).length === expected.length);
+  }
+  await w.stop();
+  expect(reports(w.lines)).toEqual(expected);
+});
+
+test("a receiver killed and started again continues after the last line it wrote", async () => {
+  const f = fixture();
+  const first = f.watch();
+  await first.initialized();
+  for (let n = 1; n <= 10; n++) f.report("lane-a", `report ${n}`);
+  await waitFor("first ten", () => reports(first.lines).length === 10);
+  await first.stop();
+  for (let n = 11; n <= 20; n++) f.report("lane-a", `report ${n}`);
+  const second = f.watch();
+  await waitFor("last ten", () => reports(second.lines).length === 10);
+  await second.stop();
+  expect([...reports(first.lines), ...reports(second.lines)])
+    .toEqual(Array.from({ length: 20 }, (_, i) => `DREPORT lane-a milestone report ${i + 1}`));
+});
+
+test("the first start skips history, a later lane starts at its first line, and an old cursor can be adopted", async () => {
+  const f = fixture();
+  f.report("old", "history 1");
+  f.report("old", "history 2");
+  for (const n of [1, 2, 3]) f.report("adopted", `line ${n}`);
+  const adopt = join(f.root, "old-cursors");
+  mkdirSync(adopt);
+  const firstTwo = readFileSync(f.journal("adopted")).subarray(0, readFileSync(f.journal("adopted"), "utf8").split("\n").slice(0, 2).join("\n").length + 1);
+  writeFileSync(join(adopt, "adopted"), JSON.stringify({ line: 2, digest: createHash("sha256").update(firstTwo).digest("hex") }));
+  const w = f.watch("--adopt-cursor", adopt);
+  await w.initialized();
+  f.report("new-lane", "first of a new lane");
+  f.report("old", "after start");
+  await waitFor("new lines", () => reports(w.lines).length === 3);
+  await w.stop();
+  expect(reports(w.lines).sort()).toEqual([
+    "DREPORT adopted milestone line 3",
+    "DREPORT new-lane milestone first of a new lane",
+    "DREPORT old milestone after start",
+  ]);
+});
+
+test("a truncated or rewritten journal replays from its start without repeating the consumed lines", async () => {
+  const f = fixture();
+  const w = f.watch();
+  await w.initialized();
+  f.report("lane-a", "one");
+  f.report("lane-a", "two");
+  await waitFor("two lines", () => reports(w.lines).length === 2);
+  writeFileSync(f.journal("lane-a"), "");
+  f.report("lane-a", "new1");
+  await waitFor("after truncation", () => reports(w.lines).length === 3);
+  writeFileSync(f.journal("lane-a"), "");
+  f.report("lane-a", "new2");
+  await waitFor("same-size rewrite", () => reports(w.lines).length === 4);
+  await w.stop();
+  expect(reports(w.lines)).toEqual([
+    "DREPORT lane-a milestone one", "DREPORT lane-a milestone two",
+    "DREPORT lane-a milestone new1", "DREPORT lane-a milestone new2",
+  ]);
+});
+
+test("a broken line in one lane is reported once and never holds back another lane", async () => {
+  const f = fixture();
+  f.report("bad", "seen before start");
+  const w = f.watch();
+  await w.initialized();
+  appendFileSync(f.journal("bad"), "{broken\n");
+  for (const n of [1, 2, 3]) {
+    f.report("good", `good ${n}`);
+    await waitFor(`good ${n}`, () => w.lines.includes(`DREPORT good milestone good ${n}`));
+  }
+  const errors = () => w.lines.filter((line) => line.startsWith("DWATCH local error bad "));
+  expect(errors()).toEqual(["DWATCH local error bad invalid report at reports.jsonl:2; waiting for it to be fixed"]);
+  const fixed = readFileSync(f.journal("bad"), "utf8").replace("{broken\n",
+    `${JSON.stringify({ type: "report", key: "bad", kind: "milestone", text: "fixed" })}\n`);
+  writeFileSync(f.journal("bad"), fixed);
+  await waitFor("fixed line", () => w.lines.includes("DREPORT bad milestone fixed"));
+  await w.stop();
+  expect(errors()).toHaveLength(1);
+});
+
+test("an open question or permission dialog is reported once, again only after it closed", async () => {
+  const f = fixture();
+  writeFileSync(join(f.state, "lanes", "asker.json"), JSON.stringify({
+    key: "asker", status: "working", pane: "t9", sessionRef: { runtime: "hc", id: "t9" },
+  }));
+  const ls = (status: string) => writeFileSync(join(f.root, "hc-ls.json"), JSON.stringify({
+    terminals: [{ address: "t9", status }, { address: "t5", status: "blocked" }],
+  }));
+  const get = (kind: string, msg: string) => writeFileSync(join(f.root, "hc-get-t9.json"), JSON.stringify({
+    address: "t9", status: { app: "omo", state: "blocked", kind, msg },
+  }));
+  ls("blocked");
+  get("question", "lane test - pick A or B");
+  const questions = (lines: readonly string[]) => lines.filter((line) => line.startsWith("DQUESTION "));
+  const passes = async (n: number) => {
+    const target = f.hcCalls() + n;
+    await waitFor(`${n} more hc passes`, () => f.hcCalls() >= target);
+  };
+  const first = f.watch();
+  await waitFor("question", () => questions(first.lines).length === 1);
+  await passes(3);
+  await first.stop();
+  const second = f.watch();
+  await passes(3);
+  get("permission", "Allow bash: rm -rf build?");
+  await waitFor("permission", () => questions(second.lines).length === 1);
+  ls("working");
+  await passes(2);
+  ls("blocked");
+  await waitFor("permission asked again", () => questions(second.lines).length === 2);
+  await second.stop();
+  expect(questions(first.lines)).toEqual(["DQUESTION asker question lane test - pick A or B"]);
+  expect(questions(second.lines)).toEqual([
+    "DQUESTION asker permission Allow bash: rm -rf build?",
+    "DQUESTION asker permission Allow bash: rm -rf build?",
+  ]);
+});
+
+test("an instruction missing from the session log is reported late once and its later delivery once", async () => {
+  const f = fixture();
+  const cwd = join(f.root, "work");
+  const sessions = join(f.root, "sessions", `--${cwd.replace(/^\/+|\/+$/g, "").replace(/\//g, "-")}--`);
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(f.state, "lanes", "slow.json"), JSON.stringify({
+    key: "slow", status: "working", cwd, pane: "w1:p1", sessionRef: { runtime: "herdr", id: "w1:p1" },
+  }));
+  const marker = "[lane-send-late-fixture]";
+  mkdirSync(join(f.state, "lanes", "slow"), { recursive: true });
+  writeFileSync(join(f.state, "lanes", "slow", "pending-instructions.json"), JSON.stringify([{
+    marker, queuedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(), instructionFile: null,
+    pane: "w1:p1", cwd, agentSessionId: null, harness: "omo", status: "pending",
+  }]));
+  const w = f.watch("--late-after", "1");
+  const instr = () => w.lines.filter((line) => line.startsWith("DINSTR slow "));
+  await waitFor("late notice", () => instr().length === 1);
+  expect(instr()[0]).toStartWith(`DINSTR slow instruction_late instruction ${marker} not in the session log 120 min after queue acceptance`);
+  writeFileSync(join(sessions, "s.jsonl"), `${JSON.stringify({ type: "message", message: { role: "user", content: `${marker}\nwork` } })}\n`);
+  await waitFor("delivery notice", () => instr().length === 2);
+  f.report("slow", "after delivery");
+  await waitFor("next report", () => w.lines.includes("DREPORT slow milestone after delivery"));
+  await w.stop();
+  expect(instr()[1]).toStartWith(`DINSTR slow instruction_delivered instruction ${marker} delivered after queue acceptance`);
+  expect(instr()).toHaveLength(2);
+});
+
+test("the receiver reconnects when its source process dies and loses nothing", async () => {
+  const f = fixture();
+  const w = f.watch();
+  await w.initialized();
+  f.report("lane-a", "before");
+  await waitFor("before", () => reports(w.lines).length === 1);
+  const ps = Bun.spawnSync(["ps", "-o", "pid=", "--ppid", String(w.child.pid)]);
+  const source = Number(ps.stdout.toString().trim().split(/\s+/)[0]);
+  expect(source).toBeGreaterThan(0);
+  process.kill(source, "SIGKILL");
+  f.report("lane-a", "after");
+  await waitFor("after", () => reports(w.lines).length === 2);
+  await w.stop();
+  expect(reports(w.lines)).toEqual(["DREPORT lane-a milestone before", "DREPORT lane-a milestone after"]);
+  expect(w.lines.filter((line) => line.startsWith("DWATCH local disconnected"))).toHaveLength(1);
+});
+
+test("a configured remote host is read over its SSH/WSL route with the receiver holding the cursor", async () => {
+  using f = namedHostsFixture();
+  const target = f.targets.find((entry) => entry.name === "workstation")!;
+  const journal = join(target.home, ".dori/state/lanes/remote-lane/reports.jsonl");
+  mkdirSync(join(target.home, ".dori/state/lanes/remote-lane"), { recursive: true });
+  appendFileSync(journal, `${JSON.stringify({ type: "report", kind: "milestone", text: "old" })}\n`);
+  const stateDir = join(f.root, "watch-state");
+  const child = Bun.spawn([process.execPath, CLI, "watch", "--host", "workstation", "--state-dir", stateDir, "--interval", "0.2"], {
+    env: f.env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  });
+  children.push(child);
+  const lines: string[] = [];
+  const reading = (async () => {
+    let buffered = "";
+    for await (const chunk of child.stdout) {
+      buffered += new TextDecoder().decode(chunk);
+      const parts = buffered.split("\n");
+      buffered = parts.pop() ?? "";
+      lines.push(...parts);
+    }
+  })();
+  await waitFor("remote first pass", () => existsSync(join(stateDir, "workstation.json")) &&
+    JSON.parse(readFileSync(join(stateDir, "workstation.json"), "utf8")).initialized === true);
+  appendFileSync(journal, `${JSON.stringify({ type: "report", kind: "done", text: "원격 완료" })}\n`);
+  await waitFor("remote report", () => lines.includes("DREPORT remote-lane done 원격 완료"));
+  child.kill("SIGTERM");
+  expect(await child.exited).toBe(0);
+  await reading;
+  expect(lines.filter((line) => line.startsWith("DREPORT "))).toEqual(["DREPORT remote-lane done 원격 완료"]);
+  expect(JSON.parse(readFileSync(join(stateDir, "workstation.json"), "utf8")).cursors["remote-lane"].line).toBe(2);
+});
