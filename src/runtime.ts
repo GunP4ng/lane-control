@@ -27,7 +27,7 @@ interface HcAdapter {
   probe(ref: Ref): Promise<Probe>;
   read(ref: Ref, lines: number, opts?: { readonly unwrapped: boolean }): Promise<string>;
   start(ref: Ref, command: string): Promise<void>;
-  deliver(ref: Ref, text: string, opts: { readonly when: "idle" | "working" | "any" }): Promise<Delivery>;
+  deliver(ref: Ref, text: string, opts: { readonly when: "idle" | "working" | "any"; readonly force?: boolean }): Promise<Delivery>;
   create(spec: {
     readonly name: string; readonly cwd: string; readonly env: Readonly<Record<string, string>>;
     readonly role: "lane"; readonly container: "tab"; readonly group: string;
@@ -127,8 +127,12 @@ export async function paneDeliver(runner: Runner, paneId: string, text: string, 
   const rt = await hcAdapter(runner, env);
   const ref = hcRef(paneId);
   const before = await rt.probe(ref);
-  const when = before.status === "working" ? "working" : "idle";
-  const result = await rt.deliver(ref, text, { when });
+  // A failed turn (such as a 429 after retries) stays "error" until the next message arrives, and dori types into it
+  // only with force. An errored agent has no open question and cannot open one without a new turn, so force is safe.
+  const opts = before.status === "error"
+    ? { when: "any", force: true } as const
+    : { when: before.status === "working" ? "working" : "idle" } as const;
+  const result = await rt.deliver(ref, text, opts);
   switch (result.kind) {
     case "delivered": return;
     case "no-agent": throw new RuntimeError("hc delivery refused: no foreground agent");
