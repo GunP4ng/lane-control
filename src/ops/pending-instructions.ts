@@ -4,6 +4,8 @@ import type { HarnessName, PaneInfo } from "../types.ts";
 import {
   appendInstructionReport,
   findLaneKeyForPane,
+  lockPendingInstructions,
+  lockPendingInstructionsAsync,
   readLaneSummary,
   readPendingInstructions,
   writePendingInstructions,
@@ -22,6 +24,13 @@ export interface PendingReconcileSummary {
   readonly pending: number;
   readonly delivered: number;
   readonly lost: number;
+  readonly late: number;
+}
+
+export interface PendingReconcileOptions {
+  /** Report a still-pending instruction once when it has waited this long; omitted, nothing is reported late. */
+  readonly lateAfterMs?: number;
+  readonly now?: number;
 }
 
 export function recordQueuedInstruction(input: {
@@ -35,6 +44,15 @@ export function recordQueuedInstruction(input: {
 }): PendingInstructionRecord | null {
   const key = findLaneKeyForPane(input.paneId, input.env);
   if (!key) return null;
+  const unlock = lockPendingInstructions(key, input.env);
+  try {
+    return recordLocked(key, input);
+  } finally {
+    unlock();
+  }
+}
+
+function recordLocked(key: string, input: Parameters<typeof recordQueuedInstruction>[0]): PendingInstructionRecord {
   const records = readPendingInstructions(key, input.env);
   const existing = records.find((record) => record.marker === input.marker);
   if (existing) return existing;
@@ -60,6 +78,15 @@ export function markInstructionDelivered(input: {
 }): boolean {
   const key = findLaneKeyForPane(input.paneId, input.env);
   if (!key) return false;
+  const unlock = lockPendingInstructions(key, input.env);
+  try {
+    return markLocked(key, input);
+  } finally {
+    unlock();
+  }
+}
+
+function markLocked(key: string, input: Parameters<typeof markInstructionDelivered>[0]): boolean {
   const records = readPendingInstructions(key, input.env);
   const index = records.findIndex((record) => record.marker === input.marker && record.status === "pending");
   if (index < 0) return false;
@@ -109,13 +136,28 @@ function isDoneOrClosed(lane: LaneSummary | null): boolean {
 export async function reconcilePendingInstructions(
   key: string,
   env: Readonly<Record<string, string | undefined>>,
+  opts: PendingReconcileOptions = {},
+): Promise<PendingReconcileSummary> {
+  if (readPendingInstructions(key, env).length === 0) return { total: 0, pending: 0, delivered: 0, lost: 0, late: 0 };
+  const unlock = await lockPendingInstructionsAsync(key, env);
+  try {
+    return await reconcileLocked(key, env, opts);
+  } finally {
+    unlock();
+  }
+}
+
+async function reconcileLocked(
+  key: string,
+  env: Readonly<Record<string, string | undefined>>,
+  opts: PendingReconcileOptions,
 ): Promise<PendingReconcileSummary> {
   const records = readPendingInstructions(key, env);
-  if (records.length === 0) return { total: 0, pending: 0, delivered: 0, lost: 0 };
   const lane = readLaneSummary(key, env);
   let changed = false;
   let delivered = 0;
   let lost = 0;
+  let late = 0;
   const updated: PendingInstructionRecord[] = [];
   for (const record of records) {
     if (record.status !== "pending") {
@@ -149,6 +191,19 @@ export async function reconcilePendingInstructions(
       lost++;
       continue;
     }
+    const waitedMs = (opts.now ?? Date.now()) - Date.parse(record.queuedAt);
+    if (opts.lateAfterMs !== undefined && waitedMs >= opts.lateAfterMs && record.lateReportedAt === undefined) {
+      updated.push({ ...record, lateReportedAt: now });
+      appendInstructionReport(
+        key,
+        "instruction_late",
+        `instruction ${record.marker} not in the session log ${Math.round(waitedMs / 60_000)} min after queue acceptance on ${key} (queued ${record.queuedAt}; file ${record.instructionFile ?? "inline text"}); not resent`,
+        env,
+      );
+      changed = true;
+      late++;
+      continue;
+    }
     updated.push(record);
   }
   if (changed) writePendingInstructions(key, env, updated);
@@ -157,5 +212,6 @@ export async function reconcilePendingInstructions(
     pending: updated.filter((record) => record.status === "pending").length,
     delivered,
     lost,
+    late,
   };
 }
