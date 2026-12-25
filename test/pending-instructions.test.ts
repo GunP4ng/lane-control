@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { reconcilePendingInstructions } from "../src/ops/pending-instructions.ts";
 import { runSend } from "../src/ops/send.ts";
 import type { Runner } from "../src/types.ts";
 
@@ -166,4 +167,38 @@ test("delivery verification marks the queued record delivered and appends instru
     .map((line) => JSON.parse(line) as Record<string, unknown>);
   expect(reportLines.filter((line) => line.kind === "instruction_delivered")).toHaveLength(1);
   expect(String(reportLines[0]?.text)).toContain(f.marker);
+});
+
+function pendingFixture() {
+  const f = queueFixture();
+  const dir = join(f.state, "lanes", f.key);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "pending-instructions.json"), JSON.stringify([{
+    marker: f.marker, queuedAt: "2026-12-25T00:00:00.000Z", instructionFile: null, pane: "w1:p1",
+    cwd: f.cwd, agentSessionId: null, harness: "omo", status: "pending",
+  }]));
+  const deliver = () => writeFileSync(join(f.sessionDir, "current.jsonl"),
+    `${JSON.stringify({ type: "message", message: { role: "user", content: `${f.marker}\nwork` } })}\n`);
+  const kinds = () => readFileSync(join(dir, "reports.jsonl"), "utf8").trim().split("\n")
+    .map((line) => (JSON.parse(line) as { kind: string }).kind);
+  return { ...f, deliver, kinds };
+}
+
+test("reconcile reports an overdue instruction late once and its later delivery once", async () => {
+  const f = pendingFixture();
+  const opts = { lateAfterMs: 600_000, now: Date.parse("2026-12-25T01:00:00.000Z") };
+  expect((await reconcilePendingInstructions(f.key, f.env, opts)).late).toBe(1);
+  expect((await reconcilePendingInstructions(f.key, f.env, opts)).late).toBe(0);
+  f.deliver();
+  expect((await reconcilePendingInstructions(f.key, f.env, opts)).delivered).toBe(1);
+  expect((await reconcilePendingInstructions(f.key, f.env, opts)).delivered).toBe(0);
+  expect(f.kinds()).toEqual(["instruction_late", "instruction_delivered"]);
+});
+
+test("concurrent reconciles of one lane report a delivery once", async () => {
+  const f = pendingFixture();
+  f.deliver();
+  const passes = await Promise.all([1, 2, 3].map(() => reconcilePendingInstructions(f.key, f.env)));
+  expect(passes.reduce((sum, pass) => sum + pass.delivered, 0)).toBe(1);
+  expect(f.kinds()).toEqual(["instruction_delivered"]);
 });

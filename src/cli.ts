@@ -3,6 +3,7 @@ import { runLifecycleCli } from "./cli-lifecycle.ts";
 import { runLaunch } from "./ops/launch.ts";
 import { runRecoverCli } from "./ops/recover.ts";
 import { runSend } from "./ops/send.ts";
+import { runWatchCli } from "./ops/watch.ts";
 import type { HarnessName } from "./types.ts";
 
 const USAGE = `lane-control — harness-neutral herdr lane control (omo, agy, codex, omp)
@@ -29,6 +30,9 @@ Usage:
   lane-control status [key] [--all] [--host NAME]
   lane-control recover [--state-dir DIR] [--boot-id ID]
     Resume working herdr lanes after a host restart and verify prompt submission / turn start
+  lane-control watch [--host NAME]... [--state-dir DIR] [--adopt-cursor DIR] [--interval SEC] [--late-after SEC]
+    Run on the receiving computer: one line per lane report (DREPORT), open question or permission
+    dialog (DQUESTION), late or later-delivered instruction (DINSTR) and watch problem (DWATCH)
 `;
 
 function parseHarness(value: string | undefined): HarnessName {
@@ -52,6 +56,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   try {
     if (subcommand === "recover") {
       return await runRecoverCli(rest);
+    }
+
+    if (subcommand === "watch") {
+      return await runWatchCli(rest);
     }
 
     if (subcommand === "launch") {
