@@ -117,6 +117,21 @@ test("hc never delivers to an interactive shell with a stale agent report", asyn
   expect(f.writes).toBe(0);
 });
 
+test("hc delivers after a failed turn, whose error status clears only on the next message", async () => {
+  const { f, options, out } = fixture();
+  f.status = "error";
+  expect(await runSend({ ...options, mode: "send", text: "hello", marker: "[hc-after-error]" })).toBe(0);
+  expect(out.at(-1)).toBe("LANE_SEND_OK");
+  expect(f.writes).toBe(1);
+});
+
+test("hc still refuses an open question unless the send is an answer", async () => {
+  const { f, options } = fixture();
+  f.status = "blocked";
+  expect(await runSend({ ...options, mode: "send", text: "hello" })).toBe(1);
+  expect(f.writes).toBe(0);
+});
+
 test("hc refuses a status race without resending", async () => {
   const { f, options, out } = fixture();
   f.failSend = true;
