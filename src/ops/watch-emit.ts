@@ -5,6 +5,9 @@ import { homeDir } from "../config.ts";
 import type { Runner } from "../types.ts";
 import { reconcilePendingInstructions } from "./pending-instructions.ts";
 import { doriStateDir, pendingInstructionsPath } from "./pending-store.ts";
+import {
+  hcLaneMap, hcTerminalRows, stalledItems, statusWord, type HcLane, type StalledItem,
+} from "./watch-stall.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -28,6 +31,7 @@ export type WatchMessage =
     readonly kind?: string; readonly text?: string; readonly activity: boolean;
   }
   | { readonly t: "blocked"; readonly items: readonly BlockedItem[] }
+  | { readonly t: "stalled"; readonly items: readonly StalledItem[] }
   | { readonly t: "error"; readonly scope: string; readonly msg: string }
   | { readonly t: "tick" };
 
@@ -96,31 +100,12 @@ function prefixDigest(lines: readonly Buffer[], count: number): string {
   return hash.digest("hex");
 }
 
-function hcLanes(env: Env): Map<string, string> {
-  const dir = join(doriStateDir(env), "lanes");
-  const lanes = new Map<string, string>();
-  if (!existsSync(dir)) return lanes;
-  for (const name of readdirSync(dir).filter((entry) => entry.endsWith(".json")).sort()) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(join(dir, name), "utf8"));
-    } catch (error) {
-      if (error instanceof SyntaxError) continue;
-      throw error;
-    }
-    if (!isRecord(parsed) || typeof parsed.closedAt === "string" || parsed.status === "closed") continue;
-    const ref = isRecord(parsed.sessionRef) ? parsed.sessionRef : undefined;
-    if (ref?.runtime !== "hc" || typeof ref.id !== "string") continue;
-    lanes.set(ref.id.replace(/^hc:/, ""), typeof parsed.key === "string" ? parsed.key : name.slice(0, -".json".length));
-  }
-  return lanes;
-}
-
 export interface EmitterOptions {
   readonly env: Env;
   readonly runner: Runner;
   readonly write: (msg: WatchMessage) => void;
   readonly lateAfterMs: number;
+  readonly stallAfterMs: number;
   readonly now?: () => number;
 }
 
@@ -178,12 +163,11 @@ export class WatchEmitter {
 
   async tick(): Promise<void> {
     const env = this.opts.env;
+    const now = this.opts.now ? this.opts.now() : Date.now();
     for (const lane of laneDirs(env)) {
       try {
         if (existsSync(pendingInstructionsPath(lane, env))) {
-          await reconcilePendingInstructions(lane, env, {
-            lateAfterMs: this.opts.lateAfterMs, ...(this.opts.now ? { now: this.opts.now() } : {}),
-          });
+          await reconcilePendingInstructions(lane, env, { lateAfterMs: this.opts.lateAfterMs, now });
         }
         if (existsSync(journalPath(env, lane))) this.drain(lane);
       } catch (error) {
@@ -191,7 +175,21 @@ export class WatchEmitter {
       }
     }
     try {
-      this.opts.write({ t: "blocked", items: await this.blocked() });
+      const lanes = hcLaneMap(env);
+      const rows = lanes.size === 0 ? [] : await hcTerminalRows(env, this.opts.runner);
+      this.opts.write({ t: "blocked", items: await this.blocked(lanes, rows) });
+      this.opts.write({
+        t: "stalled",
+        items: await stalledItems({
+          env,
+          runner: this.opts.runner,
+          lanes,
+          rows,
+          journalPath: (lane) => journalPath(env, lane),
+          nowMs: now,
+          stallAfterMs: this.opts.stallAfterMs,
+        }),
+      });
     } catch (error) {
       this.opts.write({ t: "error", scope: "hc", msg: message(error) });
     }
@@ -233,19 +231,15 @@ export class WatchEmitter {
     this.positions.set(lane, cursor);
   }
 
-  private async blocked(): Promise<BlockedItem[]> {
-    const lanes = hcLanes(this.opts.env);
-    if (lanes.size === 0) return [];
-    const listed = await this.opts.runner(["hc", "--json", "ls"], { env: this.opts.env, timeoutMs: 15_000 });
-    if (listed.code !== 0) throw new Error(`hc ls failed: ${(listed.stderr || listed.stdout).trim()}`);
-    const parsed: unknown = JSON.parse(listed.stdout);
-    const rows = isRecord(parsed) && Array.isArray(parsed.terminals) ? parsed.terminals : [];
+  private async blocked(
+    lanes: ReadonlyMap<string, HcLane>,
+    rows: readonly Record<string, unknown>[],
+  ): Promise<BlockedItem[]> {
     const items: BlockedItem[] = [];
     for (const row of rows) {
-      if (!isRecord(row) || typeof row.address !== "string") continue;
-      const lane = lanes.get(row.address);
-      const word = isRecord(row.status) ? row.status.state : row.status;
-      if (!lane || word !== "blocked") continue;
+      if (typeof row.address !== "string") continue;
+      const lane = lanes.get(row.address)?.key;
+      if (!lane || statusWord(row.status) !== "blocked") continue;
       // The list row carries only the word; the dialog's kind and text come from the terminal itself.
       const got = await this.opts.runner(["hc", "--json", "get", row.address], { env: this.opts.env, timeoutMs: 15_000 });
       if (got.code !== 0) throw new Error(`hc get ${row.address} failed: ${(got.stderr || got.stdout).trim()}`);
