@@ -112,7 +112,8 @@ function resolveAgyTranscriptCandidates(ctx: DeliveryContext): string[] {
 export const agyAdapter: HarnessAdapter = {
   name: "agy",
   launchMode: "herdr-adopt",
-  herdrAgents: ["agy"],
+  // herdr reports "agy"; hc reports the app's own name, "antigravity".
+  herdrAgents: ["agy", "antigravity"],
 
   parseModel(raw: string): ParsedModel | null {
     if (!raw.startsWith("agy:")) return null;

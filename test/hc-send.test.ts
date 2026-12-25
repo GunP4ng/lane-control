@@ -28,7 +28,7 @@ function fixture() {
   const calls: (readonly string[])[] = [];
   const f = {
     root, env, calls, writes: 0, screen: "────────────\n❯\n────────────\nidle\n",
-    status: "idle", foreground: "omo", failSend: false, persist: true,
+    status: "idle", foreground: "omo", app: "omo", failSend: false, persist: true,
   };
   const runner: Runner = async (argv) => {
     calls.push(argv);
@@ -40,7 +40,7 @@ function fixture() {
         data = {
           address: "t7", state: "live", pid: 41, cwd: root,
           foreground: { name: f.foreground, argv: [f.foreground], pid: 42 },
-          status: { state: f.status, app: "omo" },
+          status: { state: f.status, app: f.app },
         };
         break;
       case "read": data = { text: f.screen }; break;
@@ -103,6 +103,41 @@ test.each(["❯ person's draft\n───\nidle\n", "no visible input\n"])(
     expect(f.writes).toBe(0);
   },
 );
+
+// Antigravity CLI 1.6.4 in hc, working: hc names the app "antigravity" and the empty input shows the mode hint.
+const agyScreen = (input: string) => [
+  "⣷ 1/6 steps · Running command...", "─".repeat(40), `> ${input}`, "─".repeat(40),
+  "esc to cancel                                    auto · Gemini Neon · high", "",
+].join("\n");
+
+function agyFixture(screen: string, status = "working") {
+  const fixtureSet = fixture();
+  Object.assign(fixtureSet.f, { app: "antigravity", foreground: "agy", status, screen, persist: false });
+  return fixtureSet;
+}
+
+test("an agy lane whose empty input shows the auto-mode hint is sent to", async () => {
+  const { f, options, out } = agyFixture(agyScreen("Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"));
+  await runSend({ ...options, mode: "send", text: "hello", marker: "[agy-hint]" });
+  expect(out.join("\n")).not.toContain("nothing sent");
+  expect(f.writes).toBe(1);
+});
+
+test("an agy lane holding a person's draft is still refused", async () => {
+  const { f, options, out } = agyFixture(agyScreen("person's unfinished draft"));
+  expect(await runSend({ ...options, mode: "send", text: "hello" })).toBe(1);
+  expect(out.at(-1)).toBe("LANE_SEND_FAIL nothing sent: the input box already holds text: person's unfinished draft");
+  expect(f.writes).toBe(0);
+});
+
+test("an agy lane blocked on a permission dialog is still refused", async () => {
+  const dialog = [
+    "Allow agy to run this command?", "  rm -rf build", "> Yes, allow once", "  No, and tell agy what to do differently", "",
+  ].join("\n");
+  const { f, options } = agyFixture(dialog, "blocked");
+  expect(await runSend({ ...options, mode: "send", text: "hello" })).toBe(1);
+  expect(f.writes).toBe(0);
+});
 
 test("hc status uses dori's idle-screen correction while the agent reports working", async () => {
   const { f, runner } = fixture();
