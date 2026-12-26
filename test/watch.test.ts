@@ -4,7 +4,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
-import { lastMeaningfulLine, stallInfo } from "../src/ops/watch-stall.ts";
+import { errorInfo, lastMeaningfulLine, stallInfo } from "../src/ops/watch-stall.ts";
 import { namedHostsFixture } from "./fixtures/named-hosts.ts";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
@@ -69,10 +69,12 @@ esac
   };
   const hcList = (rows: readonly { readonly address: string; readonly status: string }[]) =>
     writeFileSync(join(root, "hc-ls.json"), JSON.stringify({ terminals: rows }));
-  const hcGet = (address: string, input: { readonly state?: string; readonly statusMs?: number | null; readonly createdMs?: number }) =>
+  const hcGet = (address: string, input: {
+    readonly state?: string; readonly statusMs?: number | null; readonly createdMs?: number; readonly msg?: string;
+  }) =>
     writeFileSync(join(root, `hc-get-${address}.json`), JSON.stringify({
       address, state: "live", created_ms: input.createdMs ?? 0, status_ms: input.statusMs ?? null,
-      status: { app: "omo", state: input.state ?? "idle" },
+      status: { app: "omo", state: input.state ?? "idle", ...(input.msg !== undefined ? { msg: input.msg } : {}) },
     }));
   const hcRead = (address: string, text: string) =>
     writeFileSync(join(root, `hc-read-${address}.json`), JSON.stringify({ complete: true, how: "screen", text }));
@@ -427,6 +429,100 @@ test("stall age uses the newer of the idle start and last kind report with an in
     .toEqual({ key: String(now - limit), minutes: 30 });
   expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: null, reportMs: null, createdMs: now - 45 * 60_000 }))
     .toEqual({ key: String(now - 45 * 60_000), minutes: 45 });
+});
+
+test("an hc lane stuck in error past two minutes is reported once with its one-line message", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const minute = 60_000;
+  f.lane("errored", { terminal: "t1" });
+  f.hcList([{ address: "t1", status: "error" }]);
+  f.hcGet("t1", {
+    state: "error", statusMs: start - 3 * minute, createdMs: start - 90 * minute, msg: "429 Too Many\nRequests",
+  });
+  const stalls = (lines: readonly string[]) => lines.filter((line) => line.startsWith("DSTALL "));
+  const first = f.watch("--stall-after", "3600");
+  await waitFor("first error stall", () => stalls(first.lines).length === 1);
+  const firstPass = f.hcCalls();
+  await waitFor("three ticks", () => f.hcCalls() >= firstPass + 3);
+  await first.stop();
+  expect(stalls(first.lines)).toEqual(["DSTALL errored 3 error: 429 Too Many Requests"]);
+  const second = f.watch("--stall-after", "3600");
+  const secondPass = f.hcCalls();
+  await waitFor("restart ticks", () => f.hcCalls() >= secondPass + 3);
+  await second.stop();
+  expect(stalls(second.lines)).toEqual([]);
+});
+
+test("an hc error that comes back within two minutes is not reported", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const minute = 60_000;
+  f.lane("flaky", { terminal: "t1" });
+  f.hcList([{ address: "t1", status: "error" }]);
+  f.hcGet("t1", { state: "error", statusMs: start - minute, createdMs: start - 90 * minute, msg: "temporary failure" });
+  const w = f.watch();
+  const firstPass = f.hcCalls();
+  await waitFor("three error ticks", () => f.hcCalls() >= firstPass + 3);
+  f.hcList([{ address: "t1", status: "working" }]);
+  f.hcGet("t1", { state: "working", statusMs: start - 30_000, createdMs: start - 90 * minute });
+  const resumed = f.hcCalls();
+  await waitFor("working seen", () => f.hcCalls() >= resumed + 2);
+  await w.stop();
+  expect(w.lines.filter((line) => line.startsWith("DSTALL "))).toEqual([]);
+});
+
+test("the same error is reported once and a later error after working is reported again", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const minute = 60_000;
+  f.lane("twice", { terminal: "t1" });
+  f.hcList([{ address: "t1", status: "error" }]);
+  f.hcGet("t1", { state: "error", statusMs: start - 10 * minute, createdMs: start - 90 * minute, msg: "first failure" });
+  const w = f.watch();
+  const stalls = () => w.lines.filter((line) => line.startsWith("DSTALL "));
+  await waitFor("first error", () => stalls().length === 1);
+  const firstPass = f.hcCalls();
+  await waitFor("three error ticks", () => f.hcCalls() >= firstPass + 3);
+  expect(stalls()).toHaveLength(1);
+  f.hcList([{ address: "t1", status: "working" }]);
+  f.hcGet("t1", { state: "working", statusMs: start - 5 * minute, createdMs: start - 90 * minute });
+  const resumed = f.hcCalls();
+  await waitFor("working seen", () => f.hcCalls() >= resumed + 2);
+  f.hcList([{ address: "t1", status: "error" }]);
+  f.hcGet("t1", { state: "error", statusMs: start - 4 * minute, createdMs: start - 90 * minute, msg: "second failure" });
+  await waitFor("second error", () => stalls().length === 2);
+  await w.stop();
+  expect(stalls()).toEqual(["DSTALL twice 10 error: first failure", "DSTALL twice 4 error: second failure"]);
+});
+
+test("paused, closed and done lanes are not reported for error", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const old = start - 10 * 60_000;
+  f.lane("paused", { terminal: "t1", status: "paused" });
+  f.lane("closed", { terminal: "t2", status: "working", closedAt: new Date(old).toISOString() });
+  f.lane("claimed", { terminal: "t3", status: "done-claimed" });
+  f.lane("verified", { terminal: "t4", status: "verified-done" });
+  for (const address of ["t1", "t2", "t3", "t4"]) {
+    f.hcGet(address, { state: "error", statusMs: old, createdMs: old, msg: "stuck" });
+  }
+  f.hcList(["t1", "t2", "t3", "t4"].map((address) => ({ address, status: "error" })));
+  const w = f.watch("--stall-after", "3600");
+  const firstPass = f.hcCalls();
+  await waitFor("three ticks", () => f.hcCalls() >= firstPass + 3);
+  await w.stop();
+  expect(w.lines.filter((line) => line.startsWith("DSTALL "))).toEqual([]);
+});
+
+test("error age uses the injected clock and a fixed two-minute grace", () => {
+  const now = Date.parse("2026-12-26T00:00:00.000Z");
+  const minute = 60_000;
+  expect(errorInfo({ nowMs: now, errorSinceMs: now - minute })).toBeNull();
+  expect(errorInfo({ nowMs: now, errorSinceMs: now - 2 * minute + 1 })).toBeNull();
+  expect(errorInfo({ nowMs: now, errorSinceMs: now - 2 * minute })).toEqual({ key: `error:${now - 2 * minute}`, minutes: 2 });
+  expect(errorInfo({ nowMs: now, errorSinceMs: now - 330_000 })).toEqual({ key: `error:${now - 330_000}`, minutes: 5 });
+  expect(errorInfo({ nowMs: now, errorSinceMs: null })).toBeNull();
 });
 
 test("the last meaningful screen line skips blank lines, borders and an empty prompt", () => {

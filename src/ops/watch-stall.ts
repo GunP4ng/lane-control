@@ -17,6 +17,7 @@ export interface StalledItem {
   readonly key: string;
   readonly minutes: number;
   readonly line: string;
+  readonly error?: string;
 }
 
 export interface StallTimes {
@@ -26,6 +27,13 @@ export interface StallTimes {
   readonly createdMs: number | null;
   readonly reportMs: number | null;
 }
+
+export interface ErrorTimes {
+  readonly nowMs: number;
+  readonly errorSinceMs: number | null;
+}
+
+const ERROR_ALERT_AFTER_MS = 2 * 60_000;
 
 export interface StalledItemsInput {
   readonly env: Env;
@@ -55,6 +63,10 @@ export function statusWord(value: unknown): string | undefined {
   return undefined;
 }
 
+function statusMessage(value: unknown): string {
+  return isRecord(value) && typeof value.msg === "string" ? value.msg : "";
+}
+
 /**
  * hc get has no last-output timestamp. status_ms is when the status word last changed, so for an idle
  * lane it is the start of the idle period; created_ms is the fallback when the program never reported one.
@@ -66,6 +78,17 @@ export function stallInfo(times: StallTimes): { readonly key: string; readonly m
   const age = times.nowMs - last;
   if (age < times.stallAfterMs) return null;
   return { key: String(last), minutes: Math.max(1, Math.floor(age / 60_000)) };
+}
+
+/**
+ * status_ms is when the status word last changed, so for an errored lane it is the start of the error.
+ * Short errors that recover before the fixed grace are never reported, and a missing status_ms cannot prove the age.
+ */
+export function errorInfo(times: ErrorTimes): { readonly key: string; readonly minutes: number } | null {
+  if (times.errorSinceMs === null) return null;
+  const age = times.nowMs - times.errorSinceMs;
+  if (age < ERROR_ALERT_AFTER_MS) return null;
+  return { key: `error:${times.errorSinceMs}`, minutes: Math.max(1, Math.floor(age / 60_000)) };
 }
 
 export function lastMeaningfulLine(screenText: string): string {
@@ -134,11 +157,22 @@ export async function stalledItems(input: StalledItemsInput): Promise<StalledIte
   for (const row of input.rows) {
     if (typeof row.address !== "string") continue;
     const lane = input.lanes.get(row.address);
-    if (!lane || lane.status !== "working" || statusWord(row.status) !== "idle") continue;
+    if (!lane || lane.status !== "working") continue;
+    const word = statusWord(row.status);
+    if (word !== "idle" && word !== "error") continue;
     const got = await input.runner(["hc", "--json", "get", row.address], { env: input.env, timeoutMs: 15_000 });
     if (got.code !== 0) throw new Error(`hc get ${row.address} failed: ${(got.stderr || got.stdout).trim()}`);
     const terminal: unknown = JSON.parse(got.stdout);
-    if (!isRecord(terminal) || statusWord(terminal.status) !== "idle") continue;
+    if (!isRecord(terminal) || statusWord(terminal.status) !== word) continue;
+    if (word === "error") {
+      const info = errorInfo({ nowMs: input.nowMs, errorSinceMs: finite(terminal.status_ms) });
+      if (!info) continue;
+      items.push({
+        lane: lane.key, terminal: row.address, key: info.key, minutes: info.minutes,
+        line: "", error: statusMessage(terminal.status),
+      });
+      continue;
+    }
     const info = stallInfo({
       nowMs: input.nowMs,
       stallAfterMs: input.stallAfterMs,

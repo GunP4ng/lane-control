@@ -377,6 +377,7 @@ lane-control watch --stall-after 1800
 | `DREPORT <lane> <kind> <text>` | 레인 보고. 기존 보고 감시와 같은 모양이라 `^DREPORT ` 필터를 그대로 쓴다 |
 | `DQUESTION <lane> <kind> <msg>` | hc 레인이 질문·허가 창에 막힘(`blocked`, `kind`는 `question`/`permission` 등). 같은 창은 한 번만 |
 | `DSTALL <lane> <분> <화면의 마지막 뜻 있는 한 줄>` | dori 상태가 `working`인 hc 레인이 `idle`로 정한 시간보다 오래 조용함. 같은 멈춤은 한 번만 |
+| `DSTALL <lane> <분> error: <status.msg 한 줄>` | dori 상태가 `working`인 hc 레인이 `error` 상태로 2분 넘게 멈춤. 짧은 오류는 알리지 않고 같은 오류는 한 번만 |
 | `DINSTR <lane> <kind> <text>` | 늦은 지시(`instruction_late`)와 그 뒤의 전달(`instruction_delivered`), 닫힐 때 남은 지시 |
 | `DWATCH <host> <내용>` | 깨진 보고 줄, 끊긴 연결, hc 조회 실패 같은 watch 자체의 문제. 같은 문제는 한 번만 |
 
@@ -386,15 +387,17 @@ lane-control watch --stall-after 1800
 - 상태는 `--state-dir`(기본 `${XDG_STATE_HOME:-~/.local/state}/lane-control/watch/<host>.json`)에 있습니다.
   처음 켜면 그때까지의 보고는 건너뛰고, 그 뒤에 생긴 레인은 첫 줄부터 읽습니다. 잘리거나 다시 쓰인
   `reports.jsonl`은 처음부터 다시 읽습니다. 커서 형식은 기존 감시와 같은 `{line, digest}`입니다.
-- `DSTALL`은 dori 레지스트리 상태가 `working`이고 hc 상태가 `idle`인 레인만 봅니다.
-  `paused`, 닫힘, `done-claimed`, `verified-done` 레인은 빠집니다. 마지막 보고는 `reports.jsonl`의
+- `DSTALL`은 dori 레지스트리 상태가 `working`인 hc 레인 중 `idle`로 오래 조용하거나 `error`로 멈춘 레인을 봅니다.
+  `paused`, 닫힘, `done-claimed`, `verified-done` 레인은 빠집니다. `idle`이면 마지막 보고는 `reports.jsonl`의
   마지막 `kind` 줄의 `at`, 마지막 화면 활동은 `hc --json get`의 `status_ms`(상태 단어가 마지막으로
   바뀐 때)이며 없으면 `created_ms`를 씁니다. 둘 다 `--stall-after`보다 오래돼야 하며,
   `<분>`은 그 더 최근 시각부터 지난 시간입니다. 마지막 줄은 `hc --json read` 화면에서 빈 줄, 경계선,
   빈 입력창을 건너뛴 마지막 내용입니다.
-- 같은 멈춤은 받는 쪽 상태가 레인별 기준 시각을 기억해 한 번만 출력합니다. 다시 `working`이 된 뒤
-  또 멈추거나 새 `kind` 보고 뒤 다시 조용해지면 새 멈춤으로 한 번 더 알립니다. 받는 쪽을 다시 켜도
-  이미 알린 멈춤은 되풀이하지 않습니다.
+  `error`이면 `status_ms`부터 2분(옵션 없는 상수) 넘게 이어졌을 때 `DSTALL <lane> <분> error: <status.msg 한 줄>`로
+  알립니다. 스스로 다시 시도해 2분 안에 살아나는 짧은 오류는 알리지 않고, `status_ms`가 없으면 알리지 않습니다.
+- 같은 멈춤과 오류는 받는 쪽 상태가 레인별 기준 시각을 기억해 한 번만 출력합니다. 다시 `working`이 된 뒤
+  또 멈추거나 새 `kind` 보고 뒤 다시 조용해지면 새 멈춤으로, 다시 일하다가 또 `error`가 나면 새 오류로
+  한 번 더 알립니다. 받는 쪽을 다시 켜도 이미 알린 멈춤과 오류는 되풀이하지 않습니다.
 - 연결이 끊기거나 보내는 쪽이 멈추면(주기의 세 배 + 30초 동안 소식이 없으면) watch가 다시 연결합니다.
   보내는 쪽은 받는 쪽이 stdin을 닫거나 출력이 끊기면 끝나지만, 정확함은 그것에 기대지 않습니다.
 - 한 레인의 깨진 줄은 그 레인만 멈추고 `DWATCH`로 한 번 알립니다. 고쳐지면 그 줄부터 이어 읽습니다.
