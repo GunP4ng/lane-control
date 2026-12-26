@@ -159,7 +159,8 @@ export async function stalledItems(input: StalledItemsInput): Promise<StalledIte
     const lane = input.lanes.get(row.address);
     if (!lane || lane.status !== "working") continue;
     const word = statusWord(row.status);
-    if (word !== "idle" && word !== "error") continue;
+    // omp reports done, not idle, whenever its turn ends; an unfinished lane is still registered as working.
+    if (word !== "idle" && word !== "done" && word !== "error") continue;
     const got = await input.runner(["hc", "--json", "get", row.address], { env: input.env, timeoutMs: 15_000 });
     if (got.code !== 0) throw new Error(`hc get ${row.address} failed: ${(got.stderr || got.stdout).trim()}`);
     const terminal: unknown = JSON.parse(got.stdout);

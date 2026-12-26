@@ -376,7 +376,7 @@ lane-control watch --stall-after 1800
 | --- | --- |
 | `DREPORT <lane> <kind> <text>` | 레인 보고. 기존 보고 감시와 같은 모양이라 `^DREPORT ` 필터를 그대로 쓴다 |
 | `DQUESTION <lane> <kind> <msg>` | hc 레인이 질문·허가 창에 막힘(`blocked`, `kind`는 `question`/`permission` 등). 같은 창은 한 번만 |
-| `DSTALL <lane> <분> <화면의 마지막 뜻 있는 한 줄>` | dori 상태가 `working`인 hc 레인이 `idle`로 정한 시간보다 오래 조용함. 같은 멈춤은 한 번만 |
+| `DSTALL <lane> <분> <화면의 마지막 뜻 있는 한 줄>` | dori 상태가 `working`인 hc 레인이 `idle`이나 `done`으로 정한 시간보다 오래 조용함. 같은 멈춤은 한 번만 |
 | `DSTALL <lane> <분> error: <status.msg 한 줄>` | dori 상태가 `working`인 hc 레인이 `error` 상태로 2분 넘게 멈춤. 짧은 오류는 알리지 않고 같은 오류는 한 번만 |
 | `DINSTR <lane> <kind> <text>` | 늦은 지시(`instruction_late`)와 그 뒤의 전달(`instruction_delivered`), 닫힐 때 남은 지시 |
 | `DWATCH <host> <내용>` | 깨진 보고 줄, 끊긴 연결, hc 조회 실패 같은 watch 자체의 문제. 같은 문제는 한 번만 |
@@ -387,8 +387,9 @@ lane-control watch --stall-after 1800
 - 상태는 `--state-dir`(기본 `${XDG_STATE_HOME:-~/.local/state}/lane-control/watch/<host>.json`)에 있습니다.
   처음 켜면 그때까지의 보고는 건너뛰고, 그 뒤에 생긴 레인은 첫 줄부터 읽습니다. 잘리거나 다시 쓰인
   `reports.jsonl`은 처음부터 다시 읽습니다. 커서 형식은 기존 감시와 같은 `{line, digest}`입니다.
-- `DSTALL`은 dori 레지스트리 상태가 `working`인 hc 레인 중 `idle`로 오래 조용하거나 `error`로 멈춘 레인을 봅니다.
-  `paused`, 닫힘, `done-claimed`, `verified-done` 레인은 빠집니다. `idle`이면 마지막 보고는 `reports.jsonl`의
+- `DSTALL`은 dori 레지스트리 상태가 `working`인 hc 레인 중 `idle`이나 `done`으로 오래 조용하거나 `error`로 멈춘 레인을 봅니다.
+  omp는 끝났든 중간에 멈췄든 턴이 끝나면 hc에 `done`으로 나오므로, 완료 보고가 없는 `done`도 멈춤으로 봅니다.
+  `paused`, 닫힘, `done-claimed`, `verified-done` 레인은 빠집니다. `idle`이나 `done`이면 마지막 보고는 `reports.jsonl`의
   마지막 `kind` 줄의 `at`, 마지막 화면 활동은 `hc --json get`의 `status_ms`(상태 단어가 마지막으로
   바뀐 때)이며 없으면 `created_ms`를 씁니다. 둘 다 `--stall-after`보다 오래돼야 하며,
   `<분>`은 그 더 최근 시각부터 지난 시간입니다. 마지막 줄은 `hc --json read` 화면에서 빈 줄, 경계선,
