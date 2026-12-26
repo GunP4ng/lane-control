@@ -17,14 +17,11 @@ import { resolveHostEnvironment } from "../hosts.ts";
 import {
   isHcPane,
   newLaneRuntime,
-  paneGet,
-  paneRead,
   paneRun,
   terminalCreate,
   type LaneRuntime,
 } from "../runtime.ts";
-import { evaluateTrustDialog } from "../screen.ts";
-import { ModelSpecError, type Runner } from "../types.ts";
+import { ModelSpecError, type ParsedModel, type Runner } from "../types.ts";
 
 export interface LaunchOptions {
   readonly key: string;
@@ -86,17 +83,31 @@ function launchPaneAddress(raw: string, runtime: LaneRuntime): string {
 function doriLaunchEnv(
   env: Readonly<Record<string, string | undefined>>,
   runtime: LaneRuntime,
+  spec: ParsedModel,
 ): Record<string, string | undefined> {
   const forced = { ...env, DORI_RUNTIME: runtime, DORI_LANE_RUNTIME: runtime, DORI_GATED: "1", HERDR_GATED: "1" };
   const configPath = env.DORI_CONFIG ?? join(homeDir(env), ".dori", "config.json");
   if (!existsSync(configPath)) return forced;
   const config: Record<string, unknown> = JSON.parse(readFileSync(configPath, "utf8"));
-  if (config.laneRuntime === undefined || config.laneRuntime === runtime) return forced;
+  const overrides: Record<string, unknown> = { laneRuntime: runtime };
+  if (spec.harness === "omo") {
+    // dori still owns launch and registration, but its goal/footer check is not evidence of receipt.
+    overrides.goalMarker = "";
+    overrides.startupWaitSeconds = 0;
+    if (spec.effort) {
+      const command = Array.isArray(config.agentCommand) ? [...config.agentCommand] :
+        ["omo", "--model", "{model}", "{prompt}"];
+      const index = command.indexOf("--thinking");
+      if (index >= 0) command.splice(index + 1, 1, spec.effort);
+      else command.splice(command.indexOf("{prompt}") >= 0 ? command.indexOf("{prompt}") : command.length, 0, "--thinking", spec.effort);
+      overrides.agentCommand = command;
+    }
+  } else if (config.laneRuntime === undefined || config.laneRuntime === runtime) return forced;
   // Installed dori gives config.laneRuntime priority and does not read DORI_LANE_RUNTIME.
   // Keep the copy beside the original: dori uses the config's directory as its token home.
   // Retain it because a launched shell may inherit DORI_CONFIG.
   const launchConfig = join(dirname(configPath), `.lane-control-${randomBytes(16).toString("hex")}.json`);
-  writeFileSync(launchConfig, JSON.stringify({ ...config, laneRuntime: runtime }), { mode: 0o600, flag: "wx" });
+  writeFileSync(launchConfig, JSON.stringify({ ...config, ...overrides }), { mode: 0o600, flag: "wx" });
   return { ...forced, DORI_CONFIG: resolve(launchConfig) };
 }
 
@@ -220,7 +231,10 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     writeFileSync(targetBrief, stagedBytes, { mode: 0o600 });
   }
 
-  const gatedEnv = doriLaunchEnv(env, runtime);
+  const startupWaitSeconds = readDoriConfig(env).startupWaitSeconds;
+  const gatedEnv = doriLaunchEnv(env, runtime, parsed);
+  const sinceMs = Date.now();
+  const initialPrompt = `Read and execute the lane brief at ${targetBrief} in full.`;
   const autoApproveTrust =
     opts.autoApproveTrust !== undefined
       ? opts.autoApproveTrust
@@ -261,23 +275,9 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     if (doriRes.stderr.trimEnd()) err(doriRes.stderr.trimEnd());
     const launchedPane = parsePaneFromLaunchOut(doriRes.stdout);
     let pane = launchPaneAddress(launchedPane, runtime);
-    if (doriRes.code !== 0) {
+    if (doriRes.code !== 0 && !pane) {
       out(`DORI_LAUNCH_EXIT=${doriRes.code}`);
-      const missingGoal = doriRes.code === 3 && pane && doriRes.stdout.split(/\r?\n/).some(
-        (line) => [launchedPane, pane, normalizePaneId(launchedPane), pane.replace(/^hc:/, "")].some(
-          (address) => line.startsWith(`STARTUP_NO_GOAL ${opts.key} ${address}:`),
-        ),
-      );
-      if (!missingGoal) return doriRes.code;
-
-      const paneId = normalizePaneId(pane);
-      const info = await paneGet(runner, paneId, gatedEnv);
-      if (!info || !adapter.herdrAgents.includes(info.agent ?? "") || info.agentStatus !== "working") {
-        return doriRes.code;
-      }
-      const screen = await paneRead(runner, paneId, gatedEnv);
-      if (evaluateTrustDialog(screen, cwd).kind !== "none") return doriRes.code;
-      out(`STARTUP_WORKING ${opts.key} ${pane} goal not visible; checking readiness`);
+      return doriRes.code;
     }
 
     if (!pane) {
@@ -287,11 +287,13 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     out(`PANE=${pane}`);
 
     const ready = await adapter.waitReady({
+      sinceMs,
+      initialPrompt,
       key: opts.key,
       paneId: normalizePaneId(pane),
       cwd,
       spec: parsed,
-      waitSeconds: 0,
+      waitSeconds: startupWaitSeconds,
       autoApproveTrust,
       pollIntervalMs: opts.pollIntervalMs,
       runner,
@@ -389,6 +391,8 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   }
 
   const ready = await adapter.waitReady({
+    sinceMs,
+    initialPrompt,
     key: opts.key,
     paneId,
     cwd,

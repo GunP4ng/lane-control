@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { omoSessionDirForCwd } from "../src/adapters/omo.ts";
@@ -25,6 +25,7 @@ function fixture() {
   };
   const logs = omoSessionDirForCwd(root, env);
   mkdirSync(logs, { recursive: true });
+  const context = join(logs, "context.jsonl");
   const calls: (readonly string[])[] = [];
   const f = {
     root, env, calls, writes: 0, screen: "────────────\n❯\n────────────\nidle\n",
@@ -54,6 +55,8 @@ function fixture() {
         }
         if (payload.startsWith("/model ")) {
           f.screen = `❯\n───\n${payload.slice(7)}:high\n`;
+          const [provider, ...parts] = payload.slice(7).split("/");
+          appendFileSync(context, JSON.stringify({ type: "model_change", provider, modelId: parts.join("/") }) + "\n");
         } else if (f.persist) {
           writeFileSync(join(logs, "fixture.jsonl"), JSON.stringify({
             type: "message", message: { role: "user", content: payload },
@@ -175,8 +178,10 @@ test("hc refuses a status race without resending", async () => {
   expect(f.writes).toBe(1);
 });
 
-test("hc command mode verifies the changed footer", async () => {
+test("hc command mode verifies a fresh model record", async () => {
   const { f, options, out } = fixture();
+  writeFileSync(join(omoSessionDirForCwd(f.root, f.env), "context.jsonl"),
+    JSON.stringify({ type: "session", id: "fixture-session", cwd: f.root }) + "\n");
   expect(await runSend({ ...options, mode: "command", command: "/model provider/example" })).toBe(0);
   expect(out.at(-1)).toContain("COMMAND_OK hc:t7 /model provider/example");
   expect(f.writes).toBe(1);

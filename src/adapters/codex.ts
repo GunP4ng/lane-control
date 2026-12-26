@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { collectJsonlFiles, createSessionProgressReader } from "./session-files.ts";
 import { join } from "node:path";
 import { defaultLanePrompt, homeDir, resolveLinuxBinary } from "../config.ts";
-import { paneGet, paneRead, paneSendKeys } from "../runtime.ts";
-import { evaluateTrustDialog, parsePromptScreen, stripAnsi } from "../screen.ts";
+import { parsePromptScreen, stripAnsi } from "../screen.ts";
+import { createSessionReader } from "./session-records.ts";
+import { waitForStartup } from "./startup.ts";
 import {
   type DeliveryContext,
   type DeliveryResult,
@@ -206,98 +207,12 @@ export const codexAdapter: HarnessAdapter = {
     };
   },
 
+  sessionReader(pane, env, sinceMs) {
+    return createSessionReader(codexSessionsRoot(env), "codex", pane, sinceMs);
+  },
+
   async waitReady(ctx: ReadyContext): Promise<ReadyResult> {
-    const sleep = ctx.sleep ?? ((ms: number) => Bun.sleep(ms));
-    const pollMs = ctx.pollIntervalMs ?? 2000;
-    const deadlineMs = Date.now() + ctx.waitSeconds * 1000;
-    let approved = false;
-    let postApproveGrace = 0;
-    let lastStatus = "unknown";
-
-    for (let attempt = 0; ; attempt++) {
-      let screen = "";
-      try {
-        screen = await paneRead(ctx.runner, ctx.paneId, ctx.env);
-      } catch {
-        screen = "";
-      }
-
-      if (screen) {
-        const fatal = detectCodexFatalScreen(screen);
-        if (fatal) {
-          return {
-            ok: false,
-            exitCode: 3,
-            message: `STARTUP_BLOCKED ${ctx.key} ${ctx.paneId}: ${fatal}`,
-          };
-        }
-        if (ctx.autoApproveTrust) {
-          const trust = evaluateTrustDialog(screen, ctx.cwd);
-          if (trust.kind === "refuse") {
-            return {
-              ok: false,
-              exitCode: 3,
-              message: `TRUST_BLOCKED ${ctx.key} ${ctx.paneId}: ${trust.reason}`,
-            };
-          }
-          if (trust.kind === "approve") {
-            if (!approved) {
-              await paneSendKeys(ctx.runner, ctx.paneId, "enter", ctx.env);
-              approved = true;
-              postApproveGrace = 5;
-              await sleep(Math.min(pollMs, 200));
-              continue;
-            }
-            if (postApproveGrace > 0) {
-              postApproveGrace--;
-              await sleep(Math.min(pollMs, 200));
-              continue;
-            }
-            return {
-              ok: false,
-              exitCode: 3,
-              message: `TRUST_BLOCKED ${ctx.key} ${ctx.paneId}: trust dialog remained after Enter`,
-            };
-          }
-        }
-      }
-
-      const info = await paneGet(ctx.runner, ctx.paneId, ctx.env);
-      const agent = info?.agent ?? "null";
-      const status = info?.agentStatus ?? "null";
-      lastStatus = status;
-
-      if (agent === "codex" && (status === "working" || status === "idle" || status === "done")) {
-        return {
-          ok: true,
-          exitCode: 0,
-          message: `STARTUP_OK ${ctx.key} ${ctx.paneId} agent_status=${status}`,
-          approvedTrust: approved,
-        };
-      }
-      if (agent === "codex" && status === "blocked") {
-        if (approved && postApproveGrace > 0) {
-          postApproveGrace--;
-          await sleep(Math.min(pollMs, 200));
-          continue;
-        }
-        return {
-          ok: false,
-          exitCode: 3,
-          message: `STARTUP_BLOCKED ${ctx.key} ${ctx.paneId} agent_status=blocked; inspect the visible trust/permission prompt`,
-        };
-      }
-
-      if (Date.now() >= deadlineMs && attempt > 0) break;
-      if (ctx.waitSeconds === 0 && !approved) break;
-      await sleep(pollMs);
-    }
-
-    return {
-      ok: false,
-      exitCode: 3,
-      message: `STARTUP_UNCONFIRMED ${ctx.key} ${ctx.paneId} agent_status=${lastStatus}`,
-    };
+    return waitForStartup(ctx, this.sessionReader!({ paneId: ctx.paneId, cwd: ctx.cwd }, ctx.env, ctx.sinceMs));
   },
 
   async verifyDelivery(ctx: DeliveryContext): Promise<DeliveryResult> {

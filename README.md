@@ -20,8 +20,8 @@ hc 설정 파일(`$XDG_CONFIG_HOME/herdr-core/config.toml`, 기본 `~/.config/he
 
 | 작업 | 재사용하는 공식 dori 기능 | lane-control이 맡는 부분 |
 | --- | --- | --- |
-| omo 기동 | `dori launch`의 브리프·등록·기동 | 새 lane의 runtime 선택, brief-gate, effort 확인 |
-| 다른 하네스 기동 | `dori launch --dry-run`, `dori adopt`; 설치된 `HcRuntime.create/start` | 하네스별 argv, Linux 바이너리 선택, 준비 화면 검사 |
+| omo 기동 | `dori launch`의 브리프·등록·기동 | 새 lane의 runtime 선택, brief-gate, 초기 지시·실제 응답 모델과 effort의 기록 확인 |
+| 다른 하네스 기동 | `dori launch --dry-run`, `dori adopt`; 설치된 `HcRuntime.create/start` | 하네스별 argv, Linux 바이너리 선택, codex/omp 세션 기록 확인; agy 준비 화면 검사 |
 | 상태·전송 | 설치된 `HcRuntime.probe/read/deliver` | 입력창 사전 검사, GAP/CONFLICT/OWNER, 추가 단계 5개 상한, 세션 기록의 사용자 메시지 증명 |
 | 질문·특수 키 | hc CLI의 `keys` | 모달의 문자·선택·제출 키와 하네스 질문 완료 확인; dori의 일반 send는 항상 Enter까지 제출하므로 이 경로에는 쓰지 않음 |
 | 종료 | `dori close`의 저장된 runtime과 Done 검사 | pending 지시 보호, 명시적 stopped 결과 |
@@ -77,12 +77,12 @@ src/
 
 | 하네스 | 모델 표기 | 1. 띄우기 명령 (`buildLaunch`) | 2. 준비 확인 (`waitReady`) | 3. 지시 전달 확인 (`verifyDelivery`) |
 | --- | --- | --- | --- | --- |
-| `omo` | `<provider>/<model>[:<effort>]` 또는 `omo:<model>[:<effort>]` (`low\|medium\|high\|xhigh`) | 공식 `DORI_GATED=1 dori launch --model <model>` 직접 호출 | effort 접미사가 있으면 `shift+tab`으로 최대 6회 순환해 하단 푸터 확인 (실패 시 exit 5) | `~/.omo/agent/sessions/--<cwd>--/*.jsonl`의 `role:"user"` 마커 + `❯` 입력창 비어 있음 + `Goal paused` 아님 |
+| `omo` | `<provider>/<model>[:<effort>]` 또는 `omo:<model>[:<effort>]` (`low\|medium\|high\|xhigh`) | 공식 `DORI_GATED=1 dori launch --model <model>` 직접 호출 | 새 초기 지시의 사용자 기록과 그 뒤 실제 응답 모델·thinking 기록 확인; effort 선택 불가 기록은 안내만 출력 | `~/.omo/agent/sessions/--<cwd>--/*.jsonl`의 `role:"user"` 마커 + `❯` 입력창 비어 있음 + `Goal paused` 아님 |
 | `agy` | `agy:<model>:<effort>` (`low\|medium\|high\|xhigh\|max`) | `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `agy --model ... --effort ... --settings <세션 전용 권한> --dangerously-skip-permissions -i <프롬프트>` (항상 전체 권한, 기존 `settings.json` 미수정) | `herdr pane get` 폴링 (`working\|idle\|done`); 화면에 `Do you trust the contents of this project?`가 뜨면 경로가 `cwd`와 정확히 같고 `Yes`가 선택된 경우에만 Enter 1회 후 재확인, 그 외 `blocked`는 exit 3 | `$ANTIGRAVITY_CLI_CONFIG_DIR/brain/<agent_session>/.system_generated/logs/transcript.jsonl`의 `USER_INPUT` 마커 + 입력창 비어 있음(`Auto mode:` 플레이스홀더 허용) |
-| `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> --dangerously-bypass-approvals-and-sandbox <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`codex:working\|idle\|done`); 정확한 `cwd` 신뢰 창만 1회 승인, 로그인 필요/Daybreak 불일치/`blocked` 시 exit 3 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
-| `omp` | `omp:<provider>/<model>[:<effort>]` (`off\|minimal\|low\|medium\|high\|xhigh\|max\|persistent\|auto`) | WSL Linux용 `omp` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부, `LANE_OMP_BIN` 재정의) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → 절대 경로 `omp --model <provider/model> [--thinking <effort>] --cwd <cwd> --approval-mode yolo <프롬프트>` (항상 YOLO 모드) | `herdr pane get` 폴링 (`omp:working\|idle\|done`); `agent_status=idle`이어도 화면 아래 점자 스피너+경과 시간(`⠸ 29s >`)이 보이면 `working`; 첫 실행 설정(`Setup step N of M`), 로그인/API 키 필요, 신뢰 창, `blocked` 시 exit 3 | `$PI_CODING_AGENT_DIR/sessions` 또는 `~/.omp/agent/sessions`의 세션 JSONL에서 해당 `cwd` `session` 헤더의 `type:"message"` 사용자 마커 + `╰─` 입력창 비어 있음(`Ask anything...` 플레이스홀더 허용) |
+| `codex` | `codex:<model>[:<effort>]` (`low\|medium\|high\|xhigh\|max\|ultra`) | WSL Linux용 `codex` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → `codex --model <model> [-c model_reasoning_effort="<effort>"] -C <cwd> --dangerously-bypass-approvals-and-sandbox <프롬프트>` (항상 YOLO 모드) | 같은 cwd의 초기 사용자 지시 + turn_context(model/effort) + assistant 응답 기록; trust와 기록 전 오류만 화면 확인 | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` 중 해당 `cwd` 세션의 `response_item`/`UserMessage` 마커 + `›` 입력창 비어 있음(`Ask Codex...` 플레이스홀더 허용) |
+| `omp` | `omp:<provider>/<model>[:<effort>]` (`off\|minimal\|low\|medium\|high\|xhigh\|max\|persistent\|auto`) | WSL Linux용 `omp` 바이너리 탐색(`/mnt/<drive>/...` Windows 사본 거부, `LANE_OMP_BIN` 재정의) → `dori launch --dry-run` → `herdr tab create` → `dori adopt` → 절대 경로 `omp --model <provider/model> [--thinking <effort>] --cwd <cwd> --approval-mode yolo <프롬프트>` (항상 YOLO 모드) | 같은 cwd의 초기 사용자 지시 + 실제 assistant(provider/model) + thinking 기록; trust와 기록 전 오류만 화면 확인 | `$PI_CODING_AGENT_DIR/sessions` 또는 `~/.omp/agent/sessions`의 세션 JSONL에서 해당 `cwd` `session` 헤더의 `type:"message"` 사용자 마커 + `╰─` 입력창 비어 있음(`Ask anything...` 플레이스홀더 허용) |
 
-`omo` 시작이 `STARTUP_NO_GOAL`(exit 3)로 끝나도, 출력에 나온 같은 pane이 현재 `pi`/`omo`의 `working` 상태이고 신뢰 창이 없으면 effort 설정·검증을 계속합니다. 목표 표시만으로 정상 작업을 거부하지 않습니다. 다른 시작 실패나 `blocked`/비작업 상태는 기존 실패로 남고, 요청한 effort를 푸터에서 확인하지 못하면 exit 5로 끝납니다.
+omo/omp/codex 기동 성공은 기동 시각 이후 첫 지시가 사용자 메시지로 기록되고 요청한 모델의 응답이 기록된 경우뿐입니다. 푸터나 working/idle 상태만으로 성공하지 않습니다. `STARTUP_OK`는 실제 `model=`, 기록된 `effort=`, `log=`를 출력합니다. 모델이 다르면 `MODEL_FAIL requested=... actual=...`(exit 3), effort가 다르면 `EFFORT_FAIL requested=... actual=...`(exit 5)입니다. `auto`는 자동 선택된 실제 단계를 안내합니다. `thinkingSelection.clampReason=model-not-reasoning`이면 `EFFORT_UNSUPPORTED` 한 줄을 안내하며 실패로 보지 않습니다. `off`만으로 선택 불가를 추정하지 않습니다. 제공자 오류는 기록된 문장을 그대로 보여 줍니다. 기록을 찾지 못하면 성공으로 대체하지 않고 `STARTUP_UNCONFIRMED`(exit 3)입니다. 사용자 초안, trust/권한 창, 초기 지시가 기록되기 전 CLI 오류는 화면으로 확인합니다. 세션 헤더만 만들어진 `No model selected.` 실패도 여기에 포함됩니다.
 
 ### omp 자격 증명 준비
 
@@ -112,9 +112,9 @@ hc는 같은 공식 dori 소스 설치의 `src/runtime/hc`를 불러옵니다.
 새 의존성은 추가하지 않습니다.
 
 설치된 dori는 `config.laneRuntime`을 `DORI_RUNTIME`보다 우선합니다.
-이 값이 `LANE_RUNTIME` 선택과 충돌하면 lane-control은 원본 옆에 권한 0600의
+이 값이 `LANE_RUNTIME` 선택과 충돌하거나 omo를 시작하면 lane-control은 원본 옆에 권한 0600의
 `.lane-control-<random>.json` 사본을 만들어 그 launch에만 적용합니다.
-원본 설정과 token home은 유지합니다. 사본은 실행 중 lane의 `DORI_CONFIG`로 필요하므로 보관됩니다.
+원본 설정과 token home은 유지합니다. omo 사본은 dori의 화면 목표 대기를 끄고 요청한 effort를 시작 argv의 `--thinking`으로 적용합니다. 최종 기동 판정은 원래 설정의 대기 상한 내에서 세션 기록으로 합니다. 사본은 실행 중 lane의 `DORI_CONFIG`로 필요하므로 보관됩니다.
 해당 config 디렉터리는 쓰기 가능해야 하며, 그 lane이 종료된 뒤 사본을 삭제할 수 있습니다.
 
 ```bash
@@ -197,7 +197,7 @@ lane-control send --check --harness codex ~/.codex/sessions "[lane-send-...]" sc
 # 실행 중 turn 중단 (Escape 전송 후 working 이탈 확인)
 lane-control send --stop w5Q:p12
 
-# 슬래시 명령을 래핑 없이 원문 전달하고 푸터에서 효과 확인
+# 슬래시 명령을 래핑 없이 원문 전달하고 기록(모델) 또는 푸터에서 효과 확인
 lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"
 ```
 
@@ -228,9 +228,9 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 
 `--command`는 허용 목록에 정확히 맞는 단일 행 슬래시 명령만 pane을 건드리기 전에 허용합니다.
 허용 형식은 `/model <provider/model>`, `/account <provider> pin <name>`, `/fast on|off`뿐입니다.
-명령은 지시 마커 없이 herdr의 `pane run` 또는 hc의 공식 dori 전달 경로로 그대로 전달하고, 화면 푸터에서 효과를 확인합니다.
+명령은 지시 마커 없이 herdr의 `pane run` 또는 hc의 공식 dori 전달 경로로 그대로 전달합니다. omo/omp/codex의 `/model`은 보내기 직전 같은 cwd의 모든 기존 세션 파일과 각각의 끝 위치를 저장하고, 그 파일들의 전송 경계 이후 새 `model_change`/`turn_context`로 확인합니다. 여러 파일에서 새 모델이 기록되면 요청한 모델이 하나라도 있으면 성공하고, 없으면 관측한 실제 모델들을 표시합니다. 보낸 뒤 새로 생긴 하위 세션 파일은 열지 않습니다. 기존 파일이 있으면 과거 이벤트나 푸터 글자로 성공하지 않습니다. 보내기 전에 세션 기록이 하나도 없었거나 agy `/model`이면 기존 푸터 확인을 사용합니다. `/account`의 표시 이름과 `/fast` 상태도 기록에 같은 정보가 없어 푸터로 확인합니다.
 `/model`은 새 모델, `/account ... pin`은 `@<name>`, `/fast on`은 `⚡`, `/fast off`는 `⚡` 없음을 봅니다.
-`--timeout`(기본 60초) 안에 확인되면 `COMMAND_OK <pane> <command> <관찰된 푸터 조각>`과 exit 0,
+`--timeout`(기본 60초) 안에 확인되면 `COMMAND_OK <pane> <command> model=<기록된 모델>`(모델 기록) 또는 `COMMAND_OK <pane> <command> <관찰된 푸터 조각>`과 exit 0,
 아니면 `COMMAND_UNCONFIRMED ...`와 non-zero로 끝납니다. 전달한 명령과 영수증은
 `~/.local/state/lane-send.log`에 `<시각> <pane> command` 헤더, 명령, 영수증 세 줄로 기록됩니다.
 

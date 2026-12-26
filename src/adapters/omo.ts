@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { collectJsonlFiles } from "./session-files.ts";
 import { join } from "node:path";
 import { homeDir } from "../config.ts";
-import { paneRead, paneSendKeys } from "../runtime.ts";
+import { createSessionReader } from "./session-records.ts";
+import { waitForStartup } from "./startup.ts";
 import { parsePromptScreen, stripAnsi } from "../screen.ts";
 import {
   type DeliveryContext,
@@ -104,32 +105,12 @@ export const omoAdapter: HarnessAdapter = {
     };
   },
 
-  async waitReady(ctx: ReadyContext): Promise<ReadyResult> {
-    const effort = ctx.spec.effort;
-    if (!effort) {
-      return { ok: true, exitCode: 0, message: "" };
-    }
-    if (!ctx.paneId) {
-      return { ok: false, exitCode: 5, message: `EFFORT_FAIL ${ctx.key} no pane from dori sync` };
-    }
-    const sleep = ctx.sleep ?? ((ms: number) => Bun.sleep(ms));
-    const intervalMs = ctx.pollIntervalMs ?? 2000;
-    const matcher = new RegExp(`(?:effort ${effort}|:${effort})\\b`);
+  sessionReader(pane, env, sinceMs) {
+    return createSessionReader(omoSessionDirForCwd(pane.cwd ?? "", env), "omo", pane, sinceMs);
+  },
 
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const screen = stripAnsi(await paneRead(ctx.runner, ctx.paneId, ctx.env));
-      const tail = screen.split(/\r?\n/).slice(-6).join("\n");
-      if (matcher.test(tail)) {
-        return { ok: true, exitCode: 0, message: `EFFORT_OK ${ctx.key} ${effort}` };
-      }
-      await paneSendKeys(ctx.runner, ctx.paneId, "shift+tab", ctx.env);
-      await sleep(intervalMs);
-    }
-    return {
-      ok: false,
-      exitCode: 5,
-      message: `EFFORT_FAIL ${ctx.key} footer never showed effort ${effort}`,
-    };
+  async waitReady(ctx: ReadyContext): Promise<ReadyResult> {
+    return waitForStartup(ctx, this.sessionReader!({ paneId: ctx.paneId, cwd: ctx.cwd }, ctx.env, ctx.sinceMs));
   },
 
   async verifyDelivery(ctx: DeliveryContext): Promise<DeliveryResult> {

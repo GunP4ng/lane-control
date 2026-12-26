@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../src/ops/send-command.ts";
 import { runSend } from "../src/ops/send.ts";
 import type { Runner } from "../src/types.ts";
+import { writeStartupSession } from "./fixtures/startup-session.ts";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -49,9 +50,13 @@ function commandRunner(state: {
   agent?: string;
   screen: string;
   onRun?: (command: string) => string;
+  sessionHome?: string;
+  modelChange?: string;
 }) {
   const calls: Array<{ argv: readonly string[]; herdrGated: string | undefined }> = [];
   let screen = state.screen;
+  const transcript = state.sessionHome ? writeStartupSession(state.agent === "codex" ? "codex" : "omo",
+    state.sessionHome, "/tmp/fixture", state.agent === "codex" ? "old-model" : "provider/old-model", "low", "Example") : undefined;
   const runner: Runner = async (argv, opts) => {
     calls.push({ argv, herdrGated: opts?.env?.HERDR_GATED });
     if (argv[0] === "herdr" && argv[1] === "pane" && argv[2] === "get") {
@@ -75,6 +80,9 @@ function commandRunner(state: {
     }
     if (argv[0] === "herdr" && argv[1] === "pane" && argv[2] === "run") {
       if (state.onRun) screen = state.onRun(argv[4] ?? "");
+      if (transcript && state.modelChange) appendFileSync(transcript, JSON.stringify(state.agent === "codex"
+        ? { type: "turn_context", timestamp: new Date().toISOString(), payload: { cwd: "/tmp/fixture", model: state.modelChange, effort: "low" } }
+        : { type: "model_change", timestamp: new Date().toISOString(), provider: state.modelChange.split("/")[0], modelId: state.modelChange.slice(state.modelChange.indexOf("/") + 1) }) + "\n");
       return { code: 0, stdout: "", stderr: "" };
     }
     return { code: 1, stdout: "", stderr: `unexpected argv: ${argv.join(" ")}` };
@@ -166,12 +174,13 @@ describe("send --command footer verification", () => {
     expect(extractCommandFooter(agyScreen, "agy")).toContain("esc to cancel");
   });
 
-  test("omo /model sends raw HERDR_GATED pane run and confirms the footer model", async () => {
+  test("omo /model sends raw HERDR_GATED pane run and confirms a fresh model record", async () => {
     const root = makeTempDir();
     const command = "/model chatgpt-subscription/gpt-6.1-sol";
     const fixture = commandRunner({
       screen: omoFooter("gpt-6-sol"),
-      onRun: () => omoFooter("gpt-6.1-sol", { level: "high" }),
+      sessionHome: root, modelChange: "chatgpt-subscription/gpt-6.1-sol",
+      onRun: () => omoFooter("gpt-6-sol"),
     });
     const out: string[] = [];
     const code = await runSend({
@@ -187,7 +196,7 @@ describe("send --command footer verification", () => {
     });
 
     expect(code).toBe(0);
-    const receipt = `COMMAND_OK w5Q:p12 ${command} gpt-6.1-sol`;
+    const receipt = `COMMAND_OK w5Q:p12 ${command} model=chatgpt-subscription/gpt-6.1-sol`;
     expect(out).toEqual([receipt]);
     const runCall = fixture.calls.find((call) => call.argv[2] === "run");
     expect(runCall?.argv).toEqual(["herdr", "pane", "run", "w5Q:p12", command]);
@@ -294,11 +303,12 @@ describe("send --command footer verification", () => {
     });
   });
 
-  test("codex footer model matching is case-insensitive for --harness codex", async () => {
+  test("codex model confirmation uses the native turn context for --harness codex", async () => {
     const root = makeTempDir();
     const command = "/model openai/gpt-6.1-sol";
     const fixture = commandRunner({
       agent: "codex",
+      sessionHome: root, modelChange: "gpt-6.1-sol",
       screen: codexScreen("GPT-6-Sol"),
       onRun: () => codexScreen("GPT-6.1-Sol"),
     });
@@ -316,7 +326,7 @@ describe("send --command footer verification", () => {
       out: (line) => out.push(line),
     });
     expect(code).toBe(0);
-    expect(out).toEqual([`COMMAND_OK w5Q:p12 ${command} GPT-6.1-Sol`]);
+    expect(out).toEqual([`COMMAND_OK w5Q:p12 ${command} model=gpt-6.1-sol`]);
   });
 });
 
@@ -324,7 +334,7 @@ describe("send --command unconfirmed paths", () => {
   test("times out with COMMAND_UNCONFIRMED and records the failed receipt", async () => {
     const root = makeTempDir();
     const command = "/model chatgpt-subscription/gpt-6.1-sol";
-    const fixture = commandRunner({ screen: omoFooter("gpt-6-sol"), onRun: () => omoFooter("gpt-6-sol") });
+    const fixture = commandRunner({ sessionHome: root, screen: omoFooter("gpt-6-sol"), onRun: () => omoFooter("gpt-6-sol") });
     const out: string[] = [];
     const code = await runSend({
       mode: "command",
@@ -340,9 +350,8 @@ describe("send --command unconfirmed paths", () => {
     expect(code).toBe(1);
     const receipt = out.at(-1)!;
     expect(
-      receipt.startsWith(`COMMAND_UNCONFIRMED w5Q:p12 ${command} footer does not show model gpt-6.1-sol`),
+      receipt.startsWith(`COMMAND_UNCONFIRMED w5Q:p12 ${command} no new model change in the session record`),
     ).toBe(true);
-    expect(receipt).toContain("gpt-6-sol:low");
     const log = readLog(root);
     expect(log[1]).toBe(command);
     expect(log[2]).toBe(receipt);
@@ -352,6 +361,7 @@ describe("send --command unconfirmed paths", () => {
     const root = makeTempDir();
     const command = "/model chatgpt-subscription/gpt-6.1-sol";
     const fixture = commandRunner({
+      sessionHome: root,
       screen: omoFooter("gpt-6-sol"),
       onRun: (sent) => omoFooter("gpt-6-sol", { draft: sent }),
     });
@@ -368,7 +378,7 @@ describe("send --command unconfirmed paths", () => {
       out: (line) => out.push(line),
     });
     expect(code).toBe(1);
-    expect(out.at(-1)!.startsWith(`COMMAND_UNCONFIRMED w5Q:p12 ${command} footer does not show model`)).toBe(
+    expect(out.at(-1)!.startsWith(`COMMAND_UNCONFIRMED w5Q:p12 ${command} no new model change in the session record`)).toBe(
       true,
     );
     expect(verifyCommandFooter(parseAllowedCommandOk(command), omoFooter("gpt-6-sol"))).toMatchObject({ ok: false });

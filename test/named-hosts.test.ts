@@ -15,7 +15,9 @@ test.each(["workstation", "notebook"])(
       "launch", "--host", name, "route-proof", "이름 있는 장비",
       f.brief, target.home, "done.json", "none", "omo:fixture-model"],
     { env: { ...env, LANE_HOST: "unconfigured" } });
-    expect(launched).toEqual({ code: 0, stdout: "LAUNCHED route-proof session=hc:t7\nPANE=hc:t7\n", stderr: "" });
+    expect(launched.code).toBe(0);
+    expect(launched.stderr).toBe("");
+    expect(launched.stdout).toContain("LAUNCHED route-proof session=hc:t7\nPANE=hc:t7\nSTARTUP_OK route-proof hc:t7 model=fixture/fixture-model");
     expect(f.read(join(target.home, "brief-route-proof.md"))).toBe(f.read(f.brief));
     expect(f.read(join(target.home, "launch-runtime"))).toBe("hc");
 

@@ -32,6 +32,10 @@ export async function runCommandMode(
       ? `already holds text: ${preCheck.typed.slice(0, 60)}` : "is not visible"}`);
     return 1;
   }
+  const read = command.kind === "model" && adapter.sessionReader && pane.cwd
+    ? adapter.sessionReader({ paneId: pane.paneId, cwd: pane.cwd }, env) : undefined;
+  const snapshot = new Map((read?.() ?? []).map(session => [session.path, session]));
+  const useRecords = snapshot.size > 0;
   try {
     await paneRun(runner, paneId, opts.command, env);
   } catch (e) {
@@ -44,19 +48,42 @@ export async function runCommandMode(
   const timeoutSec = Number.isFinite(rawTimeout) ? Math.max(0, rawTimeout) : 60;
   const pollIntervalMs = opts.pollIntervalMs ?? 2000;
   const deadlineMs = Date.now() + timeoutSec * 1000;
-  let lastReason = "footer did not show the command effect";
+  let lastReason = useRecords ? "no new model change in the session record" : "footer did not show the command effect";
   let lastFooter = "";
+  const requested = command.kind === "model"
+    ? adapter.name === "codex" ? command.model : `${command.provider}/${command.model}` : undefined;
+  const actualModels = new Set<string>();
+  const providerErrors = new Set<string>();
   for (;;) {
-    const screen = await paneRead(runner, paneId, env);
-    lastFooter = extractCommandFooter(screen, adapter.name);
-    const check = verifyCommandFooter(command, lastFooter);
-    if (check.ok) {
-      const receipt = `COMMAND_OK ${paneId} ${opts.command} ${check.fragment}`;
-      out(receipt);
-      appendCommandReceipt(env, paneId, opts.command, receipt);
-      return 0;
+    if (read && useRecords) {
+      for (const session of read(snapshot)) {
+        const boundary = snapshot.get(session.path)!.bytes;
+        for (const event of session.events) {
+          if (event.offset < boundary) continue;
+          if (event.kind === "error") providerErrors.add(event.text ?? "provider error without a recorded message");
+          if (event.kind === "model") actualModels.add(event.model ?? "unknown");
+        }
+      }
+      if (requested && actualModels.has(requested)) {
+        const receipt = `COMMAND_OK ${paneId} ${opts.command} model=${requested}`;
+        out(receipt);
+        appendCommandReceipt(env, paneId, opts.command, receipt);
+        return 0;
+      }
+      lastReason = actualModels.size ? `requested=${requested} actual=${[...actualModels].join(",")}` : "no new model change in the session record";
+      if (providerErrors.size) lastReason += `; ${[...providerErrors].join("; ")}`;
+    } else {
+      const screen = await paneRead(runner, paneId, env);
+      lastFooter = extractCommandFooter(screen, adapter.name);
+      const check = verifyCommandFooter(command, lastFooter);
+      if (check.ok) {
+        const receipt = `COMMAND_OK ${paneId} ${opts.command} ${check.fragment}`;
+        out(receipt);
+        appendCommandReceipt(env, paneId, opts.command, receipt);
+        return 0;
+      }
+      lastReason = check.reason;
     }
-    lastReason = check.reason;
     if (Date.now() >= deadlineMs) break;
     await sleep(pollIntervalMs);
   }
