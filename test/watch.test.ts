@@ -397,6 +397,28 @@ test("a lane that works again and stops again is reported a second time", async 
   expect(stalls()).toEqual(["DSTALL quiet 50 first stall line", "DSTALL quiet 35 second stall line"]);
 });
 
+test("a working lane that hc shows as done counts as quiet, a done-claimed one does not", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const minute = 60_000;
+  // omp has no idle word: hc shows done whenever its turn ends, finished or not.
+  f.lane("paused-midway", { terminal: "t1" });
+  f.reportAt("paused-midway", "84 of 307", start - 45 * minute);
+  f.lane("claimed", { terminal: "t2", status: "done-claimed" });
+  for (const address of ["t1", "t2"]) {
+    f.hcGet(address, { state: "done", statusMs: start - 40 * minute, createdMs: start - 90 * minute });
+    f.hcRead(address, "last line\n");
+  }
+  f.hcList([{ address: "t1", status: "done" }, { address: "t2", status: "done" }]);
+  const w = f.watch("--stall-after", "1800");
+  const stalls = () => w.lines.filter((line) => line.startsWith("DSTALL "));
+  await waitFor("done stall", () => stalls().length > 0);
+  const pass = f.hcCalls();
+  await waitFor("two ticks", () => f.hcCalls() >= pass + 2);
+  await w.stop();
+  expect(stalls()).toEqual(["DSTALL paused-midway 40 last line"]);
+});
+
 test("paused, closed and done-claimed lanes are not reported as stalled", async () => {
   const f = fixture();
   const start = Date.now();
