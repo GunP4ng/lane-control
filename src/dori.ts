@@ -1,5 +1,6 @@
-import { mkdirSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { homeDir } from "./config.ts";
 import { defaultRunner } from "./exec.ts";
@@ -16,11 +17,15 @@ type Lane = {
   readonly closedAt?: string;
   readonly pane?: string;
   readonly sessionRef?: { readonly runtime?: string; readonly id?: string };
+  readonly claim?: unknown;
+  readonly objection?: unknown;
+  readonly history?: readonly { readonly at: string; readonly status: string; readonly note: string }[];
 };
 type Check = { readonly signal: string; readonly ok: boolean; readonly detail: string };
 type Registry = {
   readonly read: (key: string) => Promise<Lane | null>;
   readonly list: () => Promise<readonly Lane[]>;
+  readonly write: (lane: Lane) => Promise<void>;
 };
 type DoriConfig = { readonly stateDir: string; readonly defaultCwd: string };
 type Signal = {
@@ -60,6 +65,90 @@ async function loadDori(env: Readonly<Record<string, string | undefined>>) {
 }
 
 export class DoriError extends Error {}
+
+export const CLOSED_SEND = "LANE_SEND_FAIL lane closed; launch a new lane (레인이 닫힘, 새로 띄울 것)";
+
+export interface LaneSendTransaction {
+  readonly rollback: () => Promise<void>;
+  readonly isOpen: () => Promise<boolean>;
+}
+
+/** A send transaction uses the installed Registry writer; never writes lane JSON itself. */
+export async function prepareLaneSend(
+  key: string,
+  env: Readonly<Record<string, string | undefined>>,
+  runner: Runner,
+  out: (line: string) => void,
+): Promise<LaneSendTransaction> {
+  const dori = await loadDori(env);
+  const original = await dori.lanes.read(key);
+  if (!original || dori.statusOf(original) === "closed") throw new DoriError(CLOSED_SEND);
+  const moved: { path: string; archive: string }[] = [];
+  let reopened: Lane | undefined;
+  const rollback = async () => {
+    // Never replace a newer Done file or resurrect a lane closed by an in-flight watch.
+    let conflict = false;
+    for (const { path, archive } of moved) {
+      if (existsSync(path)) {
+        conflict = true;
+        out(`LANE_SEND_WARN newer Done preserved: ${path}; previous Done kept: ${archive}`);
+      } else {
+        renameSync(archive, path);
+      }
+    }
+    if (reopened && !conflict) {
+      const current = await dori.lanes.read(key);
+      if (JSON.stringify(current) === JSON.stringify(reopened)) await dori.lanes.write(original);
+    }
+  };
+  try {
+    const paths = new Set<string>();
+    for (const part of dori.splitDone(original.done)) {
+      const parsed = dori.parseSignal(part);
+      if (parsed.kind !== "file" || !parsed.path) continue;
+      const checks = await dori.checkDone(part, async (argv, opts) => {
+        const result = await runner(argv, { ...opts, env });
+        return { code: result.code, out: result.stdout, err: result.stderr };
+      }, { cwd: original.cwd ?? dori.settings.defaultCwd, home: dori.home });
+      if (checks.every((check) => check.ok)) {
+        paths.add(resolve(original.cwd ?? dori.settings.defaultCwd, dori.expandHome(parsed.path, dori.home)));
+      }
+    }
+    // Re-read after asynchronous signal checks rather than overwriting a close or a newer claim.
+    const current = await dori.lanes.read(key);
+    if (!current || dori.statusOf(current) === "closed") throw new DoriError(CLOSED_SEND);
+    if (JSON.stringify(current) !== JSON.stringify(original))
+      throw new DoriError("LANE_SEND_FAIL lane changed while preparing send; inspect before retrying");
+    for (const path of paths) {
+      const archive = `${path}.previous-${randomUUID()}`;
+      renameSync(path, archive);
+      moved.push({ path, archive });
+    }
+    if (moved.length || ["done-claimed", "verified-done"].includes(dori.statusOf(original))) {
+      const next: Lane = {
+        ...original, status: "working", claim: undefined, objection: undefined,
+        history: [...(original.history ?? []), {
+          at: new Date().toISOString(), status: "working", note: "new instruction; previous completion invalidated",
+        }],
+      };
+      await dori.lanes.write(next);
+      reopened = next;
+      const written = await dori.lanes.read(key);
+      if (!written || dori.statusOf(written) === "closed") throw new DoriError(CLOSED_SEND);
+      out(`LANE_REOPENED ${key} working; archived Done: ${moved.map(({ archive }) => archive).join(", ") || "none"}`);
+    }
+    return {
+      rollback,
+      isOpen: async () => {
+        const lane = await dori.lanes.read(key);
+        return lane !== null && dori.statusOf(lane) !== "closed";
+      },
+    };
+  } catch (error) {
+    await rollback();
+    throw error;
+  }
+}
 
 export async function markStopped(
   input: { readonly key: string; readonly reason: string },

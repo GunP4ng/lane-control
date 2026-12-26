@@ -17,6 +17,8 @@ import {
   isPaneId,
 } from "../runtime.ts";
 import type { PaneInfo } from "../types.ts";
+import { CLOSED_SEND, prepareLaneSend, type LaneSendTransaction } from "../dori.ts";
+import { findLaneKeyForPane } from "./pending-store.ts";
 import { runAnswer } from "./answer.ts";
 import { markInstructionDelivered, recordQueuedInstruction } from "./pending-instructions.ts";
 import {
@@ -36,6 +38,49 @@ function makeMarker(): string {
 }
 
 export async function runSend(opts: SendOptions): Promise<number> {
+  if (opts.mode !== "send") return send(opts);
+  const env = resolveHostEnvironment(opts.env ?? process.env);
+  // Remote sends reopen using the registry and files on the destination, not this host.
+  if (isRemoteHost(env)) return send(opts);
+  const paneId = normalizePaneId(opts.pane);
+  const out = opts.out ?? console.log;
+  let transaction: LaneSendTransaction | undefined;
+  let confirmed = false;
+  let keepReopened = false;
+  let success: string | undefined;
+  try {
+    const key = findLaneKeyForPane(paneId, env);
+    if (!key) return send(opts);
+    transaction = await prepareLaneSend(key, env, opts.runner ?? defaultRunner, out);
+    const code = await send({
+      ...opts, env,
+      out: (line) => {
+        if (line === "LANE_SEND_OK" || line.startsWith("WORKFLOW_OK ")) success = line;
+        else out(line);
+      },
+    }, () => { confirmed = true; });
+    if (confirmed || code === 0) {
+      // A watch may already have passed its last Done check before this send reopened the lane.
+      const open = await transaction.isOpen();
+      const pane = await herdrPaneGet(opts.runner ?? defaultRunner, paneId, env);
+      if (!open || !pane) {
+        out(CLOSED_SEND);
+        return 1;
+      }
+      keepReopened = true;
+    }
+    if (success) out(success);
+    return code;
+  } catch (error) {
+    out(error instanceof Error && error.message.startsWith("LANE_SEND_FAIL")
+      ? error.message : `LANE_SEND_FAIL ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  } finally {
+    if (transaction && !keepReopened) await transaction.rollback();
+  }
+}
+
+async function send(opts: SendOptions, onDelivered?: () => void): Promise<number> {
   const env = opts.mode === "check" ? opts.env ?? process.env
     : resolveHostEnvironment(opts.env ?? process.env);
   const out = opts.out ?? ((line: string) => console.log(line));
@@ -225,6 +270,7 @@ export async function runSend(opts: SendOptions): Promise<number> {
   let sinceMs = 0;
   let queuedDeadline: number | undefined;
   const delivered = async (logPath: string | null, sessionId?: string | null): Promise<number> => {
+    onDelivered?.();
     reportDelivered(logPath);
     if (!opts.workflow) {
       out("LANE_SEND_OK");
