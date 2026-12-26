@@ -392,8 +392,10 @@ lane-control watch --stall-after 1800
   `hc --json get`의 `status_ms`(없으면 `created_ms`), 레인의 cwd와 하네스로 찾은 세션 기록의 mtime 중
   가장 최근 시각입니다. 같은 cwd의 하위 작업 세션도 셉니다. 이 시각부터 `--stall-after` 이상 지나면
   hc 단어가 `working`, `done`, `compacting` 등 무엇이든 알립니다. `<분>`은 그 시각부터 지난 시간입니다.
-  omo, omp, codex 기록을 찾으며, omp/codex는 새 파일의 첫 줄에서 cwd만 한 번 읽어 기억하고 이후에는
-  파일 내용 대신 mtime을 봅니다. agy처럼 cwd로 기록을 찾을 수 없거나 기록이 없는 레인은 hc가
+  omo, omp, codex 기록을 찾으며, omp/codex는 앞 64KB의 완성된 줄들에서 session/session_meta의 cwd를
+  찾아 기억하고 이후에는 파일 내용 대신 mtime을 봅니다. omp의 title 줄 뒤에 오는 session 줄도 찾습니다.
+  메타데이터가 아직 없으면 파일이 바뀐 뒤 다시 보고, changes.jsonl 같은 변경 기록은 세션으로 보지 않습니다.
+  agy처럼 cwd로 기록을 찾을 수 없거나 기록이 없는 레인은 hc가
   `working`이면 긴 작업의 오탐을 피하려고 알리지 않고, 그 밖의 단어이면 보고·상태 시각으로 판단합니다.
   마지막 줄은 `hc --json read` 화면에서 빈 줄, 경계선, 빈 입력창을 건너뛴 마지막 내용입니다.
   `error`이면 `status_ms`부터 2분(옵션 없는 상수) 넘게 이어졌을 때 `DSTALL <lane> <분> error: <status.msg 한 줄>`로

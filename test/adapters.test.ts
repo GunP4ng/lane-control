@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,8 @@ import { omoAdapter } from "../src/adapters/omo.ts";
 import { isWindowsInteropPath, resolveLinuxBinary } from "../src/config.ts";
 import { evaluateTrustDialog } from "../src/screen.ts";
 import { ModelSpecError } from "../src/types.ts";
+import { createSessionProgressReader } from "../src/adapters/session-files.ts";
+import { sessionPrefix } from "./fixtures/session-prefix.ts";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -39,9 +42,7 @@ for (const adapter of [codexAdapter, ompAdapter]) {
     const parent = join(sessions, "parent.jsonl");
     const unrelated = join(sessions, "other.jsonl");
     for (const [path, sessionCwd, time] of [[parent, cwd, old], [unrelated, join(root, "other"), now]] as const) {
-      const header = adapter.name === "codex" ? { type: "session_meta", payload: { cwd: sessionCwd } } :
-        { type: "session", cwd: sessionCwd };
-      writeFileSync(path, `${JSON.stringify(header)}\n`);
+      writeFileSync(path, sessionPrefix(adapter.name as "omp" | "codex", sessionCwd));
       utimesSync(path, time / 1000, time / 1000);
     }
     expect(adapter.sessionProgressMs!(cwd, env)).toBe(old);
@@ -49,14 +50,90 @@ for (const adapter of [codexAdapter, ompAdapter]) {
     utimesSync(parent, now / 1000, now / 1000);
     expect(adapter.sessionProgressMs!(cwd, env)).toBe(now);
     const child = join(nested, "child.jsonl");
-    const header = adapter.name === "codex" ? { type: "session_meta", payload: { cwd, id: "child" } } :
-      { type: "session", cwd, id: "child" };
-    writeFileSync(child, `${JSON.stringify(header)}\n`);
+    writeFileSync(child, sessionPrefix(adapter.name as "omp" | "codex", cwd, "child"));
     utimesSync(child, (now + 1000) / 1000, (now + 1000) / 1000);
     expect(adapter.sessionProgressMs!(cwd, env)).toBe(now + 1000);
     rmSync(child);
     expect(adapter.sessionProgressMs!(cwd, env)).toBe(now);
     expect(adapter.sessionProgressMs!(join(root, "missing"), env)).toBeNull();
+  });
+}
+
+for (const format of ["omp", "codex"] as const) {
+  test(`${format} progress retries a prefix completed after its first observation`, () => {
+    const root = makeTempDir();
+    const path = join(root, "session.jsonl");
+    const prefix = sessionPrefix(format, root);
+    const split = format === "omp" ? prefix.indexOf("\n") + 1 : 20;
+    const reader = createSessionProgressReader(format);
+    writeFileSync(path, prefix.slice(0, split));
+    expect(reader(root, root)).toBeNull();
+    expect(reader(root, root)).toBeNull();
+    appendFileSync(path, prefix.slice(split));
+    const time = Date.parse("2026-01-01T12:00:00Z");
+    utimesSync(path, time / 1000, time / 1000);
+    expect(reader(root, root)).toBe(time);
+  });
+
+  test(`${format} progress excludes changes journals even while they grow`, () => {
+    const root = makeTempDir();
+    const reader = createSessionProgressReader(format);
+    const changes = join(root, "changes.jsonl");
+    writeFileSync(changes, '{"type":"change","path":"fixture.ts"}\n');
+    expect(reader(root, root)).toBeNull();
+    // Session-shaped data in a change journal must not be treated as a transcript.
+    appendFileSync(changes, sessionPrefix(format, root));
+    expect(reader(root, root)).toBeNull();
+  });
+
+  test(`${format} progress does not reread unchanged pending prefixes or change journals`, () => {
+    const root = makeTempDir();
+    const path = join(root, "session.jsonl");
+    const changes = join(root, "changes.jsonl");
+    const reader = createSessionProgressReader(format);
+    writeFileSync(path, '{"type":"title","v":1,"title":"Fixture"}\n');
+    writeFileSync(changes, '{"type":"change"}\n');
+    const reads = spyOn(fs, "readSync");
+    try {
+      expect(reader(root, root)).toBeNull();
+      expect(reader(root, root)).toBeNull();
+      appendFileSync(changes, '{"type":"change"}\n');
+      expect(reader(root, root)).toBeNull();
+      expect(reads).toHaveBeenCalledTimes(1);
+      appendFileSync(path, sessionPrefix(format, root));
+      const time = Date.parse("2026-01-01T12:00:00Z");
+      utimesSync(path, time / 1000, time / 1000);
+      expect(reader(root, root)).toBe(time);
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  test(`${format} progress stays within 64KB and caches a full negative prefix`, () => {
+    const root = makeTempDir();
+    const path = join(root, "session.jsonl");
+    const reader = createSessionProgressReader(format);
+    writeFileSync(path, JSON.stringify({ type: "title", pad: " ".repeat(64 * 1024) }) +
+      "\n" + sessionPrefix(format, root));
+    const reads = spyOn(fs, "readSync");
+    try {
+      expect(reader(root, root)).toBeNull();
+      appendFileSync(path, '{"type":"message"}\n');
+      expect(reader(root, root)).toBeNull();
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  test(`${format} progress finds metadata after an unrelated complete prefix row`, () => {
+    const root = makeTempDir();
+    const path = join(root, "session.jsonl");
+    writeFileSync(path, '{"type":"future_header","v":1}\n' + sessionPrefix(format, root));
+    const time = Date.parse("2026-01-01T12:00:00Z");
+    utimesSync(path, time / 1000, time / 1000);
+    expect(createSessionProgressReader(format)(root, root)).toBe(time);
   });
 }
 

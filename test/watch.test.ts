@@ -7,6 +7,7 @@ import type { Subprocess } from "bun";
 import { errorInfo, hcLaneMap, lastMeaningfulLine, stalledItems, stallInfo } from "../src/ops/watch-stall.ts";
 import { omoSessionDirForCwd } from "../src/adapters/omo.ts";
 import { namedHostsFixture } from "./fixtures/named-hosts.ts";
+import { sessionPrefix } from "./fixtures/session-prefix.ts";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const roots: string[] = [];
@@ -125,7 +126,7 @@ for (const scenario of [
   { name: "done with a growing child transcript does not alert", word: "done", recent: false, child: true, done: false, alerts: 0 },
   { name: "a completed lane never alerts for an old transcript", word: "done", recent: false, child: false, done: true, alerts: 0 },
 ]) {
-  for (const harness of ["omo", "omp", "codex"]) {
+  for (const harness of ["omo", "omp", "codex"] as const) {
   test(`progress: ${harness} ${scenario.name}`, async () => {
     const f = fixture();
     const now = Date.parse("2026-12-26T12:00:00Z");
@@ -136,14 +137,11 @@ for (const scenario of [
       harness === "omp" ? join(f.env.PI_CODING_AGENT_DIR, "sessions") : join(f.env.CODEX_HOME, "sessions");
     mkdirSync(dir, { recursive: true });
     const parent = join(dir, "parent.jsonl");
-    const header = harness === "codex" ? { type: "session_meta", payload: { cwd, id: "parent" } } :
-      { type: "session", cwd, id: "parent" };
-    writeFileSync(parent, `${JSON.stringify(header)}\n`);
+    writeFileSync(parent, sessionPrefix(harness, cwd, "parent"));
     utimesSync(parent, old / 1000, (scenario.recent ? now : old) / 1000);
     if (scenario.child) {
       const child = join(dir, "child.jsonl");
-      writeFileSync(child, `${JSON.stringify(harness === "codex"
-        ? { type: "session_meta", payload: { cwd, id: "child" } } : { type: "session", cwd, id: "child" })}\n`);
+      writeFileSync(child, sessionPrefix(harness, cwd, "child"));
       utimesSync(child, now / 1000, now / 1000);
     }
     f.reportAt("quiet", "last progress", old);

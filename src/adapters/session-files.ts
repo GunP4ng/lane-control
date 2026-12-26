@@ -1,5 +1,5 @@
 import { closeSync, openSync, readSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 type SessionFile = { path: string; mtime: number };
 
@@ -22,9 +22,12 @@ export function collectJsonlFiles(root: string, sinceMs: number): SessionFile[] 
   return results.sort((a, b) => b.mtime - a.mtime);
 }
 
-/** Metadata is immutable. Read a bounded first-line header once, not the growing transcript each tick. */
+/** Cache immutable session metadata; incomplete prefixes are retried only when the file changes. */
 export function createSessionProgressReader(format: "omp" | "codex") {
-  const roots = new Map<string, Map<string, { identity: string; cwd: string }>>();
+  const limit = 64 * 1024;
+  type Context = { identity: string; cwd: string | null; size: number; mtime: number };
+  const roots = new Map<string, Map<string, Context>>();
+  let bytes: Buffer | undefined;
   return (root: string, cwd: string): number | null => {
     let contexts = roots.get(root);
     if (!contexts) {
@@ -35,26 +38,44 @@ export function createSessionProgressReader(format: "omp" | "codex") {
     const present = new Set(files.map((file) => file.path));
     for (const path of contexts.keys()) if (!present.has(path)) contexts.delete(path);
     for (const file of files) {
+      // Harness change journals are not transcripts, even if they contain session-shaped data.
+      if (basename(file.path) === "changes.jsonl") continue;
       try {
         const st = statSync(file.path);
         const identity = `${st.dev}:${st.ino}:${st.birthtimeMs}`;
         let context = contexts.get(file.path);
-        if (!context || context.identity !== identity) {
+        if (!context || context.identity !== identity || (context.cwd === null &&
+          (st.size < context.size || (context.size < limit &&
+            (st.size !== context.size || st.mtimeMs !== context.mtime))))) {
           const fd = openSync(file.path, "r");
-          let header: string;
+          let count: number;
+          bytes ??= Buffer.allocUnsafe(limit);
           try {
-            const bytes = Buffer.allocUnsafe(64 * 1024);
-            const count = readSync(fd, bytes, 0, bytes.length, 0);
-            const newline = bytes.subarray(0, count).indexOf(10);
-            if (newline < 0) continue; // Retry an incomplete header on the next tick.
-            header = bytes.subarray(0, newline).toString("utf8");
+            count = readSync(fd, bytes, 0, bytes.length, 0);
           } finally {
             closeSync(fd);
           }
-          const row = JSON.parse(header);
-          const value = format === "codex" && row.type === "session_meta" ? row.payload :
-            format === "omp" && row.type === "session" ? row : null;
-          context = { identity, cwd: typeof value?.cwd === "string" ? value.cwd : "" };
+          let sessionCwd: string | null = null;
+          let start = 0;
+          while (start < count) {
+            const end = bytes.indexOf(10, start);
+            if (end < 0 || end >= count) break; // Never parse a partially written final row.
+            try {
+              const row = JSON.parse(bytes.subarray(start, end).toString("utf8"));
+              const value = format === "codex" && row?.type === "session_meta" ? row.payload :
+                format === "omp" && row?.type === "session" ? row : null;
+              if (typeof value?.cwd === "string") {
+                sessionCwd = value.cwd;
+                break;
+              }
+            } catch (error) {
+              if (!(error instanceof SyntaxError)) throw error;
+              // An unrelated malformed prefix row must not hide later session metadata.
+            }
+            start = end + 1;
+          }
+          // null is pending, not a successful match. Do not reread unchanged files or full negative prefixes.
+          context = { identity, cwd: sessionCwd, size: st.size, mtime: st.mtimeMs };
           contexts.set(file.path, context);
         }
         // Deliberately match cwd, not session ID: child sessions count too.
