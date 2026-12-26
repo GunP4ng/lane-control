@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { omoSessionDirForCwd } from "../../src/adapters/omo.ts";
 const home = process.env.HOME ?? "";
 const [command, id, ...args] = process.argv.slice(2).filter((arg) => arg !== "--json");
 const state = join(home, "hc-state.json");
@@ -21,7 +22,12 @@ switch (command) {
     appendFileSync(join(home, "submissions.jsonl"), JSON.stringify({ type: "message", message: {
       role: "user", content: payload,
     } }) + "\n");
-    if (payload.startsWith("/model ")) current.screen = `────────────\n❯\n────────────\n${payload.slice(7)}:high\n`;
+    if (payload.startsWith("/model ")) {
+      current.screen = `────────────\n❯\n────────────\n${payload.slice(7)}:high\n`;
+      const [provider, ...parts] = payload.slice(7).split("/");
+      appendFileSync(join(omoSessionDirForCwd(home, process.env), "startup.jsonl"),
+        JSON.stringify({ type: "model_change", timestamp: new Date().toISOString(), provider, modelId: parts.join("/") }) + "\n");
+    }
     break;
   }
   case "keys":

@@ -2,6 +2,7 @@
 // Launch-only fixture: records the target launch. Close delegates to installed official dori.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeStartupSession } from "./startup-session.ts";
 
 const [action, key, ...args] = Bun.argv.slice(2);
 const home = process.env.HOME;
@@ -27,5 +28,7 @@ writeFileSync(join(state, `${key}.json`), JSON.stringify({
   openedAt: new Date().toISOString(),
   sessionRef: { runtime: "hc", id: "t7" }, pane: "hc:t7",
 }));
+writeStartupSession("omo", home, option("--cwd"), `fixture/${option("--model")}`, "medium",
+  `Read and execute the lane brief at ${option("--brief")} in full.`, undefined, process.env);
 writeFileSync(join(home, "launch-runtime"), process.env.DORI_RUNTIME ?? "");
 console.log(`LAUNCHED ${key} session=hc:t7`);

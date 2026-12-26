@@ -32,6 +32,15 @@ export async function runCommandMode(
       ? `already holds text: ${preCheck.typed.slice(0, 60)}` : "is not visible"}`);
     return 1;
   }
+  const read = command.kind === "model" && adapter.sessionReader && pane.cwd
+    ? adapter.sessionReader(pane, env) : undefined;
+  const sessions = read?.();
+  const session = sessions?.length === 1 ? sessions[0] : undefined;
+  const boundary = session?.bytes ?? 0;
+  if (command.kind === "model" && adapter.sessionReader && !session) {
+    out(`COMMAND_UNCONFIRMED ${paneId} ${opts.command} cannot identify a unique session record`);
+    return 1;
+  }
   try {
     await paneRun(runner, paneId, opts.command, env);
   } catch (e) {
@@ -44,19 +53,42 @@ export async function runCommandMode(
   const timeoutSec = Number.isFinite(rawTimeout) ? Math.max(0, rawTimeout) : 60;
   const pollIntervalMs = opts.pollIntervalMs ?? 2000;
   const deadlineMs = Date.now() + timeoutSec * 1000;
-  let lastReason = "footer did not show the command effect";
+  let lastReason = read ? "no new model change in the session record" : "footer did not show the command effect";
   let lastFooter = "";
   for (;;) {
-    const screen = await paneRead(runner, paneId, env);
-    lastFooter = extractCommandFooter(screen, adapter.name);
-    const check = verifyCommandFooter(command, lastFooter);
-    if (check.ok) {
-      const receipt = `COMMAND_OK ${paneId} ${opts.command} ${check.fragment}`;
-      out(receipt);
-      appendCommandReceipt(env, paneId, opts.command, receipt);
-      return 0;
+    if (read && session) {
+      const current = read().find(s => s.path === session.path && s.identity === session.identity);
+      for (const event of current?.events ?? []) {
+        if (event.offset < boundary) continue;
+        if (event.kind === "error") {
+          lastReason = event.text ?? "provider error without a recorded message";
+          const receipt = `COMMAND_UNCONFIRMED ${paneId} ${opts.command} ${lastReason}`;
+          out(receipt);
+          appendCommandReceipt(env, paneId, opts.command, receipt);
+          return 1;
+        }
+        if (event.kind !== "model") continue;
+        const requested = adapter.name === "codex" ? command.model : `${command.provider}/${command.model}`;
+        const ok = event.model === requested;
+        const receipt = ok
+          ? `COMMAND_OK ${paneId} ${opts.command} model=${event.model}`
+          : `COMMAND_UNCONFIRMED ${paneId} ${opts.command} requested=${requested} actual=${event.model ?? "unknown"}`;
+        out(receipt);
+        appendCommandReceipt(env, paneId, opts.command, receipt);
+        return ok ? 0 : 1;
+      }
+    } else {
+      const screen = await paneRead(runner, paneId, env);
+      lastFooter = extractCommandFooter(screen, adapter.name);
+      const check = verifyCommandFooter(command, lastFooter);
+      if (check.ok) {
+        const receipt = `COMMAND_OK ${paneId} ${opts.command} ${check.fragment}`;
+        out(receipt);
+        appendCommandReceipt(env, paneId, opts.command, receipt);
+        return 0;
+      }
+      lastReason = check.reason;
     }
-    lastReason = check.reason;
     if (Date.now() >= deadlineMs) break;
     await sleep(pollIntervalMs);
   }

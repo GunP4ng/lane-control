@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLaunch } from "../src/ops/launch.ts";
 import type { Runner } from "../src/types.ts";
+import { writeStartupSession } from "./fixtures/startup-session.ts";
 
 const roots: string[] = [];
 
@@ -65,6 +66,8 @@ export class HcRuntime {
 `);
         }
         state.started = state.runtime === "hc" ? "hc:t7" : "w1:p3";
+        writeStartupSession("omo", root, join(root, "work"), "fixture/model", "high",
+          `Read and execute the lane brief at ${join(root, "work/brief-fixture.md")} in full.`);
         if (state.output === "sync") return ok();
         const address = state.runtime === "hc" ? "hc:t7" : "herdr:w1:p3";
         const raw = state.runtime === "hc" ? "t7" : "w1:p3";
@@ -97,6 +100,9 @@ export class HcRuntime {
       if (argv[1] === "start") {
         if (state.adopted !== "hc:t7") throw new Error("start before adoption");
         state.started = "hc:t7";
+        if (state.agent === "omp" || state.agent === "codex") writeStartupSession(state.agent, root, join(root, "work"),
+          state.agent === "omp" ? "provider/model" : "model", "high",
+          `Read and execute the lane brief at ${join(root, "work/brief-fixture.md")} in full.`);
         return ok();
       }
       if (argv[1] === "--json" && argv[2] === "keys" && argv[3] === "t7") {
@@ -111,6 +117,9 @@ export class HcRuntime {
       if (argv[2] === "run") {
         if (state.adopted !== "herdr:w1:p3") throw new Error("start before adoption");
         state.started = "w1:p3";
+        if (state.agent === "omp" || state.agent === "codex") writeStartupSession(state.agent, root, join(root, "work"),
+          state.agent === "omp" ? "provider/model" : "model", "high",
+          `Read and execute the lane brief at ${join(root, "work/brief-fixture.md")} in full.`);
         return ok();
       }
       if (argv[2] === "get") return ok(JSON.stringify({
@@ -155,7 +164,7 @@ test("only LANE_RUNTIME opts omo into hc despite ambient config and terminal det
         configured, selected, code: 0, runtime,
       });
       expect(f.state.started).toBe(runtime === "hc" ? "hc:t7" : "w1:p3");
-      expect(f.state.keys).toEqual(["shift+tab"]);
+      expect(f.state.keys).toEqual([]);
       expect(f.state.syncs).toBe(0);
       expect(f.state.configHome).toBe(f.root);
       expect(readFileSync(f.config, "utf8")).toBe(before);
@@ -172,7 +181,7 @@ test("hc accepts current bare pane output, session output, and sync addresses du
     f.state.launchExit = output === "sync" ? 0 : 3;
     expect(await f.launch()).toBe(0);
     expect(f.out).toContain("PANE=hc:t7");
-    expect(f.out).toContain("EFFORT_OK fixture high");
+    expect(f.out.some(line => line.startsWith("STARTUP_OK fixture hc:t7 model=fixture/model effort=high"))).toBe(true);
     expect(f.state.syncs).toBe(output === "sync" ? 1 : 0);
   }
 });
@@ -189,7 +198,7 @@ test("third-party harnesses adopt literal runtime addresses after the official d
       const pane = runtime === "hc" ? "hc:t7" : "w1:p3";
       expect(f.state.adopted).toBe(runtime === "hc" ? pane : `herdr:${pane}`);
       expect(f.state.started).toBe(pane);
-      expect(f.out).toContain(`STARTUP_OK fixture ${pane} agent_status=working`);
+      expect(f.out.some(line => line.startsWith(`STARTUP_OK fixture ${pane} ${agent === "agy" ? "agent_status=working" : `model=${agent === "omp" ? "provider/model" : "model"} effort=high`}`))).toBe(true);
     }
   }
 });

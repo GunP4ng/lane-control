@@ -141,6 +141,7 @@ export type FooterMatch =
 export function verifyCommandFooter(command: ParsedCommand, footer: string): FooterMatch {
   const line = primaryFooterLine(footer);
   if (command.kind === "model") {
+    // Only agy lacks model records. Record-capable adapters never use this footer fallback.
     const full = `${command.provider}/${command.model}`;
     const matched = matchModelToken(line, full) ?? matchModelToken(line, command.model!);
     if (matched) return { ok: true, fragment: matched };

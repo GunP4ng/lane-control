@@ -1,3 +1,4 @@
+import type { SessionReader } from "./adapters/session-records.ts";
 export type HarnessName = "omo" | "agy" | "codex" | "omp";
 
 export interface ParsedModel {
@@ -58,6 +59,8 @@ export interface LaunchPlan {
 }
 
 export interface ReadyContext {
+  readonly sinceMs: number;
+  readonly initialPrompt: string;
   readonly key: string;
   readonly paneId: string;
   readonly cwd: string;
@@ -110,7 +113,10 @@ export interface HarnessAdapter {
   /** 1. Launch command / plan */
   buildLaunch(ctx: LaunchBuildContext): Promise<LaunchPlan>;
 
-  /** 2. Startup readiness check (screen state, effort stepping, trust/permission dialog) */
+  /** Read transcript evidence using the adapter's existing session location. */
+  sessionReader?(pane: PaneInfo, env: Readonly<Record<string, string | undefined>>, sinceMs?: number): SessionReader;
+
+  /** 2. Initial instruction and actual response; screen only for pre-log errors and trust. */
   waitReady(ctx: ReadyContext): Promise<ReadyResult>;
 
   /** 3. Instruction delivery verification (session log + screen state) */

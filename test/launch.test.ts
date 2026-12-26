@@ -70,6 +70,7 @@ case "$action" in
       printf -- '- Persist each milestone with bun /installed/dori/cli.ts report %s --kind milestone|question.\\n' "$key"
     else
       printf '%s\\n' "\${opts[model]}" > "$FIXTURE/omo-model"
+      bun ${JSON.stringify(join(import.meta.dir, "fixtures/startup-session.ts"))} omo "\${opts[cwd]}" "\${opts[model]}" "" "Read and execute the lane brief at \${opts[brief]} in full."
       if [[ -n "\${FIXTURE_STARTUP:-}" ]]; then
         printf 'LAUNCHED %s pane=herdr:w5Q:p1 tab=fixture\\n' "$key"
         printf '%s %s herdr:w5Q:p1: fixture startup after 190 s\\n' "$FIXTURE_STARTUP" "$key"
@@ -133,6 +134,7 @@ printf '%s\\n' "$6" > "$FIXTURE/session-permissions.json"
 set -euo pipefail
 printf '%s\\n' "$@" > "$FIXTURE/codex-argv"
 printf '%s\\n' "$PATH" > "$FIXTURE/codex-path"
+bun ${JSON.stringify(join(import.meta.dir, "fixtures/startup-session.ts"))} codex "$6" "$2" "\${4#*=}" "\${@: -1}"
 `,
   );
 
@@ -142,6 +144,7 @@ printf '%s\\n' "$PATH" > "$FIXTURE/codex-path"
 set -euo pipefail
 printf '%s\\n' "$@" > "$FIXTURE/omp-argv"
 printf '%s\\n' "$PATH" > "$FIXTURE/omp-path"
+bun ${JSON.stringify(join(import.meta.dir, "fixtures/startup-session.ts"))} omp "$6" "$2" "$4" "\${@: -1}"
 `,
   );
 
@@ -170,7 +173,7 @@ afterEach(() => {
 });
 
 describe("lane-control launch", () => {
-  test("concurrent working omo lanes without a goal still set and verify effort through the CLI", async () => {
+  test("concurrent omo launches confirm recorded responses without requiring a visible goal or footer", async () => {
     const results = await Promise.all(["pi", "omo"].map(async (agent) => {
       const f = createFixture({
         herdrAgent: agent,
@@ -198,12 +201,12 @@ describe("lane-control launch", () => {
     }));
     for (const { f, agent, code, stdout, stderr } of results) {
       expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-      expect(stdout).toContain(`EFFORT_OK fixture-${agent} high`);
-      expect(readFileSync(join(f.root, "keys-sent"), "utf8")).toBe("shift+tab\n");
+      expect(stdout).toContain(`STARTUP_OK fixture-${agent} w5Q:p1 model=chatgpt-subscription/gpt-6-sol effort=high`);
+      expect(existsSync(join(f.root, "keys-sent"))).toBe(false);
     }
   }, 30000);
 
-  test("missing-goal recovery rejects nonworking, foreign agents, trust prompts, and other launch failures", async () => {
+  test("missing records cannot be replaced by working status, visible goal or footer", async () => {
     for (const scenario of [
       { agent: "pi", status: "blocked" },
       { agent: "pi", status: "idle" },
@@ -220,7 +223,7 @@ describe("lane-control launch", () => {
         key: "fixture", title: "refuse", brief: f.brief, workdir: f.workdir,
         doneFile: "STATUS.json", thread: "none", model: "omo:model:high",
         env: {
-          ...f.env, FIXTURE_STARTUP: scenario.startup ?? "STARTUP_NO_GOAL",
+          ...f.env, FIXTURE_NO_RECORD: "1", FIXTURE_STARTUP: scenario.startup ?? "STARTUP_NO_GOAL",
           FIXTURE_SCREEN: scenario.screen ?? "footer effort high",
         },
         sleep: async () => {}, out: () => {}, err: () => {},
@@ -236,14 +239,12 @@ describe("lane-control launch", () => {
     const code = await runLaunch({
       key: "fixture", title: "effort fail", brief: f.brief, workdir: f.workdir,
       doneFile: "STATUS.json", thread: "none", model: "omo:model:xhigh",
-      env: { ...f.env, FIXTURE_STARTUP: "STARTUP_NO_GOAL", FIXTURE_SCREEN: "footer effort medium" },
+      env: { ...f.env, FIXTURE_STARTUP: "STARTUP_NO_GOAL", FIXTURE_ACTUAL_EFFORT: "medium", FIXTURE_SCREEN: "footer effort xhigh" },
       sleep: async () => {}, out: (line) => out.push(line), err: (line) => out.push(line),
     });
     expect(code).toBe(5);
-    expect(out).toContain("EFFORT_FAIL fixture footer never showed effort xhigh");
-    expect(readFileSync(join(f.root, "keys-sent"), "utf8").trim().split("\n")).toEqual(
-      Array(6).fill("shift+tab"),
-    );
+    expect(out).toContain("EFFORT_FAIL fixture requested=xhigh actual=medium");
+    expect(existsSync(join(f.root, "keys-sent"))).toBe(false);
   });
 
   test("omo routing preserves literal brief without shell injection or extra state files", async () => {
@@ -298,54 +299,6 @@ describe("lane-control launch", () => {
     );
     expect(readFileSync(join(f.workdir, "brief-hvb_lab4.md"), "utf8")).toBe("second lane brief\n");
     expect(existsSync(join(f.workdir, "brief.md"))).toBe(false);
-  });
-
-  test("omo effort stepping sends shift+tab until footer shows effort or exits 5", async () => {
-    const f = createFixture({
-      herdrScreenScript: `  'pane read')
-    CNT=0
-    if [[ -f "$FIXTURE/keys-sent" ]]; then CNT=$(wc -l < "$FIXTURE/keys-sent"); fi
-    if (( CNT >= 2 )); then
-      printf 'footer effort high\\n'
-    else
-      printf 'footer effort medium\\n'
-    fi ;;`,
-    });
-    const out: string[] = [];
-    const code = await runLaunch({
-      key: "fixture",
-      title: "effort test",
-      brief: f.brief,
-      workdir: f.workdir,
-      doneFile: "STATUS.json",
-      thread: "t1",
-      model: "chatgpt-subscription/gpt-6-sol:high",
-      env: f.env,
-      pollIntervalMs: 1,
-      sleep: async () => {},
-      out: (l) => out.push(l),
-      err: (l) => out.push(l),
-    });
-    expect(code).toBe(0);
-    expect(out).toContain("EFFORT_OK fixture high");
-
-    const failOut: string[] = [];
-    const failCode = await runLaunch({
-      key: "fixture",
-      title: "effort fail",
-      brief: f.brief,
-      workdir: f.workdir,
-      doneFile: "STATUS.json",
-      thread: "t1",
-      model: "chatgpt-subscription/gpt-6-sol:xhigh",
-      env: f.env,
-      pollIntervalMs: 1,
-      sleep: async () => {},
-      out: (l) => failOut.push(l),
-      err: (l) => failOut.push(l),
-    });
-    expect(failCode).toBe(5);
-    expect(failOut.some((l) => l.startsWith("EFFORT_FAIL fixture"))).toBe(true);
   });
 
   test("agy adoption grants full access with literal args without mutating settings.json", async () => {
@@ -508,7 +461,7 @@ describe("lane-control launch", () => {
     });
 
     expect(code).toBe(0);
-    expect(out).toContain("STARTUP_OK fixture w5Q:p1 agent_status=working");
+    expect(out.some(line => line.startsWith("STARTUP_OK fixture w5Q:p1 model=gpt-6-sol effort=low"))).toBe(true);
     const argv = readFileSync(join(f.root, "codex-argv"), "utf8").trim().split("\n");
     expect(argv[0]).toBe("--model");
     expect(argv[1]).toBe("gpt-6-sol");
@@ -538,7 +491,7 @@ describe("lane-control launch", () => {
     });
 
     expect(code).toBe(0);
-    expect(out).toContain("STARTUP_OK fixture w5Q:p1 agent_status=working");
+    expect(out.some(line => line.startsWith("STARTUP_OK fixture w5Q:p1 model=opencode-go/deepseek-v4.1-flash effort=low"))).toBe(true);
     const argv = readFileSync(join(f.root, "omp-argv"), "utf8").trimEnd().split("\n");
     expect(argv.slice(0, 8)).toEqual([
       "--model",
@@ -584,57 +537,15 @@ describe("lane-control launch", () => {
         doneFile: "done.json",
         thread: "t1",
         model: "omp:opencode-go/deepseek-v4.1-flash:low",
-        env: { ...f.env, FIXTURE_SCREEN: scenario.screen },
+        env: { ...f.env, FIXTURE_NO_RECORD: "1", FIXTURE_SCREEN: scenario.screen },
         pollIntervalMs: 1,
         sleep: async () => {},
         out: (l) => out.push(l),
         err: (l) => out.push(l),
       });
       expect({ screen: scenario.screen, code }).toEqual({ screen: scenario.screen, code: 3 });
-      expect(out.some((l) => l.startsWith("STARTUP_BLOCKED"))).toBe(true);
+      expect(out.some((l) => l.startsWith("STARTUP_BLOCKED") || l.startsWith("STARTUP_UNCONFIRMED"))).toBe(true);
       expect(existsSync(join(f.root, "keys-sent"))).toBe(false);
-    }
-  });
-
-  test("omp readiness infers working from the screen spinner while idle without a spinner stays idle", async () => {
-    const scenarios = [
-      {
-        name: "working spinner",
-        screen: [
-          "  ⎋ Inspecting PE info and seed branch disassembly                             📋 SEED: Execute hvb-seed-omp2 lane brief",
-          " ⠸ 29s > ◒ DeepSeek V4.1 Flash 1214 > 📁 ~/working/hvb-seed-omp2-20261222 > $0.01 ▶──7%────────────┃──────────1M─",
-          "╰─",
-        ].join("\n"),
-        expected: "agent_status=working",
-      },
-      {
-        name: "spinner-free idle",
-        screen: [
-          " π > ◔ DeepSeek V4.1 Flash 1214 > 📁 ~/working/hvb-seed-omp2-20261222 > $0.01 ▶──7%────────────┃──────────1M─",
-          "╰─",
-        ].join("\n"),
-        expected: "agent_status=idle",
-      },
-    ] as const;
-
-    for (const scenario of scenarios) {
-      const f = createFixture({ herdrAgent: "omp", herdrStatus: "idle" });
-      const out: string[] = [];
-      const code = await runLaunch({
-        key: "fixture",
-        title: "omp readiness",
-        brief: f.brief,
-        workdir: f.workdir,
-        doneFile: "done.json",
-        thread: "t1",
-        model: "omp:opencode-go/deepseek-v4.1-flash:low",
-        env: { ...f.env, FIXTURE_SCREEN: scenario.screen },
-        sleep: async () => {},
-        out: (l) => out.push(l),
-        err: (l) => out.push(l),
-      });
-      expect({ scenario: scenario.name, code }).toEqual({ scenario: scenario.name, code: 0 });
-      expect(out).toContain(`STARTUP_OK fixture w5Q:p1 ${scenario.expected}`);
     }
   });
 

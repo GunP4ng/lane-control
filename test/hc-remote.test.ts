@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { defaultRunner, shellQuote } from "../src/exec.ts";
 import { runSend } from "../src/ops/send.ts";
 import type { Runner } from "../src/types.ts";
+import { writeStartupSession } from "./fixtures/startup-session.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -37,6 +38,8 @@ test.each(["send", "verify", "stop", "command", "answer"] as const)(
     } }) + "\n");
     const { symlinkSync } = await import("node:fs");
     if (mode !== "answer") symlinkSync(logFile, join(sessions, "messages.jsonl"));
+    if (mode === "command") writeStartupSession("omo", root, root, "provider/old-model", "medium", "Example",
+      undefined, env);
     if (mode === "answer") writeFileSync(join(root, "hc-state.json"), JSON.stringify({
       status: "blocked", screen: "Ask user · 1m\nChoose\n❯ 1. One\n  2. Two\n",
     }));
