@@ -10,8 +10,6 @@ type Env = Readonly<Record<string, string | undefined>>;
 export interface HcLane {
   readonly key: string;
   readonly status: string;
-  readonly cwd?: string;
-  readonly harness?: string;
 }
 
 export interface StalledItem {
@@ -140,11 +138,7 @@ export function hcLaneMap(env: Env): Map<string, HcLane> {
     if (ref?.runtime !== "hc" || typeof ref.id !== "string") continue;
     const key = typeof parsed.key === "string" ? parsed.key : name.slice(0, -".json".length);
     const status = typeof parsed.status === "string" ? parsed.status : "working";
-    lanes.set(ref.id.replace(/^hc:/, ""), {
-      key, status,
-      ...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
-      ...(typeof parsed.harness === "string" ? { harness: parsed.harness } : {}),
-    });
+    lanes.set(ref.id.replace(/^hc:/, ""), { key, status });
   }
   return lanes;
 }
@@ -177,9 +171,9 @@ export async function stalledItems(input: StalledItemsInput): Promise<StalledIte
       });
       continue;
     }
-    const cwd = lane.cwd ?? (typeof terminal.cwd === "string" ? terminal.cwd : undefined);
-    const app = lane.harness ?? (isRecord(terminal.status) && typeof terminal.status.app === "string"
-      ? terminal.status.app : undefined);
+    const cwd = typeof terminal.cwd === "string" ? terminal.cwd : undefined;
+    const app = isRecord(terminal.status) && typeof terminal.status.app === "string"
+      ? terminal.status.app : undefined;
     const adapter = ADAPTERS.find((entry) => entry.name === app || entry.herdrAgents.includes(app ?? ""));
     const sessionMs = cwd ? adapter?.sessionProgressMs?.(cwd, input.env) ?? null : null;
     // Without a transcript, a long-running foreground task cannot be distinguished from a stall.

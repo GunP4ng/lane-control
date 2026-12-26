@@ -389,8 +389,9 @@ lane-control watch --stall-after 1800
   `reports.jsonl`은 처음부터 다시 읽습니다. 커서 형식은 기존 감시와 같은 `{line, digest}`입니다.
 - `DSTALL`은 dori 레지스트리 상태가 `working`인 hc 레인의 진행 흔적을 봅니다.
   `paused`, 닫힘, `done-claimed`, `verified-done` 레인은 빠집니다. 진행 흔적은 마지막 `kind` 보고의 `at`,
-  `hc --json get`의 `status_ms`(없으면 `created_ms`), 레인의 cwd와 하네스로 찾은 세션 기록의 mtime 중
-  가장 최근 시각입니다. 같은 cwd의 하위 작업 세션도 셉니다. 이 시각부터 `--stall-after` 이상 지나면
+  `hc --json get`의 `status_ms`(없으면 `created_ms`), 같은 조회의 터미널 cwd와 status.app으로 찾은 세션 기록의 mtime 중
+  가장 최근 시각입니다. adopt 등록부의 기본 cwd는 쓰지 않으며, 터미널 cwd가 없으면 등록부로 대체하지 않습니다.
+  같은 cwd의 하위 작업 세션도 셉니다. 이 시각부터 `--stall-after` 이상 지나면
   hc 단어가 `working`, `done`, `compacting` 등 무엇이든 알립니다. `<분>`은 그 시각부터 지난 시간입니다.
   omo, omp, codex 기록을 찾으며, omp/codex는 앞 64KB의 완성된 줄들에서 session/session_meta의 cwd를
   찾아 기억하고 이후에는 파일 내용 대신 mtime을 봅니다. omp의 title 줄 뒤에 오는 session 줄도 찾습니다.

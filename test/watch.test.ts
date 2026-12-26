@@ -62,10 +62,14 @@ esac
     appendFileSync(journal(lane), `${JSON.stringify({ type: "report", key: lane, kind, text, at: new Date().toISOString() })}\n`);
   const reportAt = (lane: string, text: string, atMs: number, kind = "milestone") =>
     appendFileSync(journal(lane), `${JSON.stringify({ type: "report", key: lane, kind, text, at: new Date(atMs).toISOString() })}\n`);
-  const lane = (key: string, input: { readonly terminal?: string; readonly status?: string; readonly closedAt?: string } = {}) => {
+  const lane = (key: string, input: {
+    readonly terminal?: string; readonly status?: string; readonly closedAt?: string;
+    readonly cwd?: string; readonly harness?: string;
+  } = {}) => {
     writeFileSync(join(state, "lanes", `${key}.json`), JSON.stringify({
       key,
       status: input.status ?? "working",
+      cwd: input.cwd, harness: input.harness,
       ...(input.closedAt ? { closedAt: input.closedAt } : {}),
       sessionRef: { runtime: "hc", id: input.terminal ?? key },
       pane: input.terminal ?? key,
@@ -127,12 +131,13 @@ for (const scenario of [
   { name: "a completed lane never alerts for an old transcript", word: "done", recent: false, child: false, done: true, alerts: 0 },
 ]) {
   for (const harness of ["omo", "omp", "codex"] as const) {
-  test(`progress: ${harness} ${scenario.name}`, async () => {
+  test(`progress: ${harness} ${scenario.name} using terminal rather than registry cwd`, async () => {
     const f = fixture();
     const now = Date.parse("2026-12-26T12:00:00Z");
     const old = now - 40 * 60_000;
     const cwd = join(f.root, "work");
-    f.lane("quiet", { terminal: "t1", status: scenario.done ? "done-claimed" : "working" });
+    // Adopted registrations can retain a default home cwd instead of the terminal's work directory.
+    f.lane("quiet", { terminal: "t1", status: scenario.done ? "done-claimed" : "working", cwd: f.root, harness });
     const dir = harness === "omo" ? omoSessionDirForCwd(cwd, f.env) :
       harness === "omp" ? join(f.env.PI_CODING_AGENT_DIR, "sessions") : join(f.env.CODEX_HOME, "sessions");
     mkdirSync(dir, { recursive: true });
@@ -160,6 +165,29 @@ for (const scenario of [
   });
   }
 }
+
+test("progress: a missing terminal cwd never falls back to a registry cwd", async () => {
+  const f = fixture();
+  const now = Date.parse("2026-12-26T12:00:00Z");
+  const old = now - 40 * 60_000;
+  const cwd = join(f.root, "work");
+  const dir = omoSessionDirForCwd(cwd, f.env);
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "parent.jsonl");
+  writeFileSync(log, sessionPrefix("omo", cwd));
+  utimesSync(log, old / 1000, old / 1000);
+  f.lane("quiet", { terminal: "t1", cwd, harness: "omo" });
+  const items = await stalledItems({
+    env: f.env, lanes: hcLaneMap(f.env), rows: [{ address: "t1", status: "working" }],
+    journalPath: f.journal, nowMs: now, stallAfterMs: 30 * 60_000,
+    runner: async (argv) => ({
+      code: 0, stderr: "", stdout: JSON.stringify(argv[2] === "get"
+        ? { status: { app: "omo", state: "working" }, status_ms: old }
+        : { text: "quiet screen" }),
+    }),
+  });
+  expect(items).toEqual([]);
+});
 
 test("progress: missing transcripts suppress working only, including unsupported harnesses", async () => {
   const f = fixture();
@@ -418,7 +446,7 @@ test("a working transcript stall reaches DSTALL once and a growing child suppres
   const parent = join(sessions, "parent.jsonl");
   writeFileSync(parent, "{}\n");
   utimesSync(parent, old / 1000, old / 1000);
-  f.lane("quiet", { terminal: "t1" });
+  f.lane("quiet", { terminal: "t1", cwd: f.root, harness: "unknown" });
   f.hcList([{ address: "t1", status: "working" }]);
   f.hcGet("t1", { state: "working", statusMs: old, createdMs: old, cwd });
   f.hcRead("t1", "quiet screen");
