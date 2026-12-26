@@ -1,7 +1,8 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { omoAdapter, omoSessionDirForCwd } from "../src/adapters/omo.ts";
 import { ompAdapter } from "../src/adapters/omp.ts";
 import { codexAdapter } from "../src/adapters/codex.ts";
@@ -42,7 +43,7 @@ function fixture(adapter: HarnessAdapter) {
   const runner: Runner = async (argv) => {
     calls.push([...argv]);
     let stdout = "";
-    if (argv[2] === "get") stdout = JSON.stringify({ result: { pane: { cwd, agent: adapter.name, agent_status: "idle", agent_session_id: "session" } } });
+    if (argv[2] === "get") stdout = JSON.stringify({ result: { pane: { cwd, agent: adapter.name, agent_status: "idle", agent_session: { value: "session" } } } });
     if (argv[2] === "read") stdout = screen;
     return { code: 0, stdout, stderr: "" };
   };
@@ -152,6 +153,110 @@ test("omo non-reasoning clamp is informational, not an effort failure or UI cycl
   expect(result.message).not.toContain("EFFORT_FAIL");
   expect(f.calls.some(c => c[2] === "send-keys")).toBe(false);
 });
+
+for (const adapter of [omoAdapter, ompAdapter, codexAdapter]) {
+  test(`${adapter.name} /model aggregates two existing sessions and prefers a requested model over other new values`, async () => {
+    const f = fixture(adapter);
+    const target = adapter.name === "codex" ? "target-model" : "provider/target-model";
+    const wrong = adapter.name === "codex" ? "other-model" : "other/other-model";
+    f.write(f.selection());
+    const other = join(dirname(f.path), "other.jsonl");
+    const header = adapter.name === "codex"
+      ? { type: "session_meta", payload: { id: "other-session", cwd: f.cwd, timestamp: f.timestamp } }
+      : { type: "session", version: 3, id: "other-session", cwd: f.cwd, timestamp: f.timestamp };
+    writeFileSync(other, JSON.stringify(header) + "\n" + JSON.stringify(f.selection()) + "\n");
+    f.screen(adapter.name === "omp" ? "╰─" : adapter.name === "codex" ? "› Ask Codex\nold footer" : "❯\n────────\nold footer");
+    const out: string[] = [];
+    const runner: Runner = async (argv, opts) => {
+      if (argv[2] === "run") {
+        appendFileSync(other, JSON.stringify(f.selection(target)) + "\n");
+        appendFileSync(f.path, JSON.stringify(f.selection(wrong)) + "\n");
+        const now = Date.now() / 1000;
+        utimesSync(f.path, now, now);
+        utimesSync(other, now - 1, now - 1);
+      }
+      return f.runner(argv, opts);
+    };
+    const command = `/model ${adapter.name === "codex" ? "openai/" : ""}${target}`;
+    const code = await runSend({ mode: "command", pane: "w1:p1", command, timeoutSec: 0,
+      runner, env: f.env, out: line => out.push(line) });
+    expect({ code, out }).toEqual({ code: 0, out: [`COMMAND_OK w1:p1 ${command} model=${target}`] });
+    expect(f.calls.filter(c => c[2] === "run")).toHaveLength(1);
+  });
+
+  test(`${adapter.name} /model reports all observed values when neither existing session matches`, async () => {
+    const f = fixture(adapter);
+    const target = adapter.name === "codex" ? "target-model" : "provider/target-model";
+    const wrong = adapter.name === "codex" ? "wrong-model" : "other/wrong-model";
+    f.write(f.selection());
+    const other = join(dirname(f.path), "other.jsonl");
+    const header = adapter.name === "codex"
+      ? { type: "session_meta", payload: { id: "other-session", cwd: f.cwd, timestamp: f.timestamp } }
+      : { type: "session", version: 3, id: "other-session", cwd: f.cwd, timestamp: f.timestamp };
+    writeFileSync(other, JSON.stringify(header) + "\n");
+    f.screen(adapter.name === "omp" ? "╰─" : adapter.name === "codex" ? "› Ask Codex\nold footer" : "❯\n────────\nold footer");
+    const out: string[] = [];
+    const runner: Runner = async (argv, opts) => {
+      if (argv[2] === "run") {
+        appendFileSync(other, JSON.stringify(f.selection(wrong)) + "\n");
+        appendFileSync(f.path, JSON.stringify(f.selection(f.model)) + "\n");
+      }
+      return f.runner(argv, opts);
+    };
+    const code = await runSend({ mode: "command", pane: "w1:p1",
+      command: `/model ${adapter.name === "codex" ? "openai/" : ""}${target}`, timeoutSec: 0,
+      runner, env: f.env, out: line => out.push(line) });
+    expect(code).toBe(1);
+    expect(out.at(-1)).toContain(`requested=${target}`);
+    expect(out.at(-1)).toContain(wrong);
+    expect(out.at(-1)).toContain(f.model);
+  });
+
+  test(`${adapter.name} /model never opens a new child transcript created after submission`, async () => {
+    const f = fixture(adapter);
+    const target = adapter.name === "codex" ? "target-model" : "provider/target-model";
+    f.write(f.selection());
+    const child = join(dirname(f.path), "child", "child.jsonl");
+    f.screen(adapter.name === "omp" ? "╰─" : adapter.name === "codex" ? "› Ask Codex\nold footer" : "❯\n────────\nold footer");
+    const runner: Runner = async (argv, opts) => {
+      if (argv[2] === "run") {
+        mkdirSync(dirname(child));
+        const header = adapter.name === "codex"
+          ? { type: "session_meta", payload: { id: "child-session", cwd: f.cwd, timestamp: f.timestamp } }
+          : { type: "session", version: 3, id: "child-session", cwd: f.cwd, timestamp: f.timestamp };
+        writeFileSync(child, JSON.stringify(header) + "\n" + JSON.stringify(f.selection(target)) + "\n");
+      }
+      return f.runner(argv, opts);
+    };
+    const opens = spyOn(fs, "openSync");
+    try {
+      const code = await runSend({ mode: "command", pane: "w1:p1",
+        command: `/model ${adapter.name === "codex" ? "openai/" : ""}${target}`, timeoutSec: 0,
+        runner, env: f.env, out: () => {} });
+      expect(code).toBe(1);
+      expect(opens.mock.calls.some(([path]) => path === child)).toBe(false);
+    } finally { opens.mockRestore(); }
+  });
+
+  test(`${adapter.name} /model falls back to the footer only when there were no session records before submission`, async () => {
+    const f = fixture(adapter);
+    const target = adapter.name === "codex" ? "target-model" : "provider/target-model";
+    f.screen(adapter.name === "omp" ? "old-model\n╰─" : adapter.name === "codex" ? "› Ask Codex\nold-model low · /example · Context 2% used" : "❯\n────────\nold-model:high");
+    const runner: Runner = async (argv, opts) => {
+      if (argv[2] === "run") f.screen(adapter.name === "omp" ? `${target}\n╰─` :
+        adapter.name === "codex" ? `› Ask Codex\n${target} low · /example · Context 2% used` : `❯\n────────\n${target}:high`);
+      return f.runner(argv, opts);
+    };
+    const out: string[] = [];
+    const code = await runSend({ mode: "command", pane: "w1:p1",
+      command: `/model ${adapter.name === "codex" ? "openai/" : ""}${target}`, timeoutSec: 0,
+      runner, env: f.env, out: line => out.push(line) });
+    expect(code).toBe(0);
+    expect(out.at(-1)).toContain(`COMMAND_OK w1:p1 /model`);
+    expect(out.at(-1)).toContain(target);
+    expect(f.calls.filter(c => c[2] === "run")).toHaveLength(1);
+  });
+}
 
 for (const adapter of [omoAdapter, ompAdapter, codexAdapter]) {
   test(`${adapter.name} /model uses a new session event, not a stale or misleading footer`, async () => {

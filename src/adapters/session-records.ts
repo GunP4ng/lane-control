@@ -18,7 +18,7 @@ export interface Transcript {
   readonly bytes: number;
   readonly events: readonly TranscriptEvent[];
 }
-export type SessionReader = () => readonly Transcript[];
+export type SessionReader = (snapshot?: ReadonlyMap<string, Transcript>) => readonly Transcript[];
 
 interface SessionRow {
   type?: string;
@@ -56,17 +56,19 @@ export function createSessionReader(
   type State = { identity: string; bytes: number; mtime: number; pending: Buffer; cwd?: string; id?: string; excluded?: boolean; events: TranscriptEvent[] };
   const states = new Map<string, State>();
   const buffer = Buffer.allocUnsafe(64 * 1024);
-  return () => {
+  return (snapshot) => {
     const results: Transcript[] = [];
     // Filesystem mtimes can lag Date.now() or have coarse resolution. User-row timestamps prove freshness.
-    const files = collectJsonlFiles(root, Math.max(0, sinceMs - 2000));
-    const present = new Set(files.map(f => f.path));
+    // Command verification freezes its file set before submission; never discover new child sessions afterward.
+    const files = snapshot ? [...snapshot.values()] : collectJsonlFiles(root, Math.max(0, sinceMs - 2000));
+    const present = snapshot ?? new Set(files.map(f => f.path));
     for (const path of states.keys()) if (!present.has(path)) states.delete(path);
     for (const file of files) {
       if (basename(file.path) === "changes.jsonl") continue;
       try {
         const st = statSync(file.path);
         const identity = `${st.dev}:${st.ino}:${st.birthtimeMs}`;
+        if (snapshot && snapshot.get(file.path)?.identity !== identity) continue;
         let state = states.get(file.path);
         if (!state || state.identity !== identity || st.size < state.bytes ||
           (st.size === state.bytes && st.mtimeMs !== state.mtime)) {

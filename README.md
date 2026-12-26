@@ -228,7 +228,7 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 
 `--command`는 허용 목록에 정확히 맞는 단일 행 슬래시 명령만 pane을 건드리기 전에 허용합니다.
 허용 형식은 `/model <provider/model>`, `/account <provider> pin <name>`, `/fast on|off`뿐입니다.
-명령은 지시 마커 없이 herdr의 `pane run` 또는 hc의 공식 dori 전달 경로로 그대로 전달합니다. omo/omp/codex의 `/model`은 해당 pane의 유일한 세션을 식별한 뒤 전송 경계 이후 새 `model_change`/`turn_context`로 확인합니다. 기존 기록이나 푸터의 모델 글자로 성공하지 않습니다. 세션이 모호하면 보내지 않습니다. agy `/model`, `/account`의 표시 이름, `/fast` 상태는 기록에 같은 정보가 없어 푸터로 확인합니다.
+명령은 지시 마커 없이 herdr의 `pane run` 또는 hc의 공식 dori 전달 경로로 그대로 전달합니다. omo/omp/codex의 `/model`은 보내기 직전 같은 cwd의 모든 기존 세션 파일과 각각의 끝 위치를 저장하고, 그 파일들의 전송 경계 이후 새 `model_change`/`turn_context`로 확인합니다. 여러 파일에서 새 모델이 기록되면 요청한 모델이 하나라도 있으면 성공하고, 없으면 관측한 실제 모델들을 표시합니다. 보낸 뒤 새로 생긴 하위 세션 파일은 열지 않습니다. 기존 파일이 있으면 과거 이벤트나 푸터 글자로 성공하지 않습니다. 보내기 전에 세션 기록이 하나도 없었거나 agy `/model`이면 기존 푸터 확인을 사용합니다. `/account`의 표시 이름과 `/fast` 상태도 기록에 같은 정보가 없어 푸터로 확인합니다.
 `/model`은 새 모델, `/account ... pin`은 `@<name>`, `/fast on`은 `⚡`, `/fast off`는 `⚡` 없음을 봅니다.
 `--timeout`(기본 60초) 안에 확인되면 `COMMAND_OK <pane> <command> model=<기록된 모델>`(모델 기록) 또는 `COMMAND_OK <pane> <command> <관찰된 푸터 조각>`과 exit 0,
 아니면 `COMMAND_UNCONFIRMED ...`와 non-zero로 끝납니다. 전달한 명령과 영수증은

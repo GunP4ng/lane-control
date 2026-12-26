@@ -33,14 +33,9 @@ export async function runCommandMode(
     return 1;
   }
   const read = command.kind === "model" && adapter.sessionReader && pane.cwd
-    ? adapter.sessionReader(pane, env) : undefined;
-  const sessions = read?.();
-  const session = sessions?.length === 1 ? sessions[0] : undefined;
-  const boundary = session?.bytes ?? 0;
-  if (command.kind === "model" && adapter.sessionReader && !session) {
-    out(`COMMAND_UNCONFIRMED ${paneId} ${opts.command} cannot identify a unique session record`);
-    return 1;
-  }
+    ? adapter.sessionReader({ paneId: pane.paneId, cwd: pane.cwd }, env) : undefined;
+  const snapshot = new Map((read?.() ?? []).map(session => [session.path, session]));
+  const useRecords = snapshot.size > 0;
   try {
     await paneRun(runner, paneId, opts.command, env);
   } catch (e) {
@@ -53,30 +48,30 @@ export async function runCommandMode(
   const timeoutSec = Number.isFinite(rawTimeout) ? Math.max(0, rawTimeout) : 60;
   const pollIntervalMs = opts.pollIntervalMs ?? 2000;
   const deadlineMs = Date.now() + timeoutSec * 1000;
-  let lastReason = read ? "no new model change in the session record" : "footer did not show the command effect";
+  let lastReason = useRecords ? "no new model change in the session record" : "footer did not show the command effect";
   let lastFooter = "";
+  const requested = command.kind === "model"
+    ? adapter.name === "codex" ? command.model : `${command.provider}/${command.model}` : undefined;
+  const actualModels = new Set<string>();
+  const providerErrors = new Set<string>();
   for (;;) {
-    if (read && session) {
-      const current = read().find(s => s.path === session.path && s.identity === session.identity);
-      for (const event of current?.events ?? []) {
-        if (event.offset < boundary) continue;
-        if (event.kind === "error") {
-          lastReason = event.text ?? "provider error without a recorded message";
-          const receipt = `COMMAND_UNCONFIRMED ${paneId} ${opts.command} ${lastReason}`;
-          out(receipt);
-          appendCommandReceipt(env, paneId, opts.command, receipt);
-          return 1;
+    if (read && useRecords) {
+      for (const session of read(snapshot)) {
+        const boundary = snapshot.get(session.path)!.bytes;
+        for (const event of session.events) {
+          if (event.offset < boundary) continue;
+          if (event.kind === "error") providerErrors.add(event.text ?? "provider error without a recorded message");
+          if (event.kind === "model") actualModels.add(event.model ?? "unknown");
         }
-        if (event.kind !== "model") continue;
-        const requested = adapter.name === "codex" ? command.model : `${command.provider}/${command.model}`;
-        const ok = event.model === requested;
-        const receipt = ok
-          ? `COMMAND_OK ${paneId} ${opts.command} model=${event.model}`
-          : `COMMAND_UNCONFIRMED ${paneId} ${opts.command} requested=${requested} actual=${event.model ?? "unknown"}`;
+      }
+      if (requested && actualModels.has(requested)) {
+        const receipt = `COMMAND_OK ${paneId} ${opts.command} model=${requested}`;
         out(receipt);
         appendCommandReceipt(env, paneId, opts.command, receipt);
-        return ok ? 0 : 1;
+        return 0;
       }
+      lastReason = actualModels.size ? `requested=${requested} actual=${[...actualModels].join(",")}` : "no new model change in the session record";
+      if (providerErrors.size) lastReason += `; ${[...providerErrors].join("; ")}`;
     } else {
       const screen = await paneRead(runner, paneId, env);
       lastFooter = extractCommandFooter(screen, adapter.name);
