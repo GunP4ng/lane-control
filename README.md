@@ -376,7 +376,7 @@ lane-control watch --stall-after 1800
 | --- | --- |
 | `DREPORT <lane> <kind> <text>` | 레인 보고. 기존 보고 감시와 같은 모양이라 `^DREPORT ` 필터를 그대로 쓴다 |
 | `DQUESTION <lane> <kind> <msg>` | hc 레인이 질문·허가 창에 막힘(`blocked`, `kind`는 `question`/`permission` 등). 같은 창은 한 번만 |
-| `DSTALL <lane> <분> <화면의 마지막 뜻 있는 한 줄>` | dori 상태가 `working`인 hc 레인이 `idle`이나 `done`으로 정한 시간보다 오래 조용함. 같은 멈춤은 한 번만 |
+| `DSTALL <lane> <분> <화면의 마지막 뜻 있는 한 줄>` | dori 상태가 `working`인 hc 레인에 정한 시간보다 오래 진행 흔적이 없음. hc 상태 단어와 무관하며 같은 멈춤은 한 번만 |
 | `DSTALL <lane> <분> error: <status.msg 한 줄>` | dori 상태가 `working`인 hc 레인이 `error` 상태로 2분 넘게 멈춤. 짧은 오류는 알리지 않고 같은 오류는 한 번만 |
 | `DINSTR <lane> <kind> <text>` | 늦은 지시(`instruction_late`)와 그 뒤의 전달(`instruction_delivered`), 닫힐 때 남은 지시 |
 | `DWATCH <host> <내용>` | 깨진 보고 줄, 끊긴 연결, hc 조회 실패 같은 watch 자체의 문제. 같은 문제는 한 번만 |
@@ -387,17 +387,22 @@ lane-control watch --stall-after 1800
 - 상태는 `--state-dir`(기본 `${XDG_STATE_HOME:-~/.local/state}/lane-control/watch/<host>.json`)에 있습니다.
   처음 켜면 그때까지의 보고는 건너뛰고, 그 뒤에 생긴 레인은 첫 줄부터 읽습니다. 잘리거나 다시 쓰인
   `reports.jsonl`은 처음부터 다시 읽습니다. 커서 형식은 기존 감시와 같은 `{line, digest}`입니다.
-- `DSTALL`은 dori 레지스트리 상태가 `working`인 hc 레인 중 `idle`이나 `done`으로 오래 조용하거나 `error`로 멈춘 레인을 봅니다.
-  omp는 끝났든 중간에 멈췄든 턴이 끝나면 hc에 `done`으로 나오므로, 완료 보고가 없는 `done`도 멈춤으로 봅니다.
-  `paused`, 닫힘, `done-claimed`, `verified-done` 레인은 빠집니다. `idle`이나 `done`이면 마지막 보고는 `reports.jsonl`의
-  마지막 `kind` 줄의 `at`, 마지막 화면 활동은 `hc --json get`의 `status_ms`(상태 단어가 마지막으로
-  바뀐 때)이며 없으면 `created_ms`를 씁니다. 둘 다 `--stall-after`보다 오래돼야 하며,
-  `<분>`은 그 더 최근 시각부터 지난 시간입니다. 마지막 줄은 `hc --json read` 화면에서 빈 줄, 경계선,
-  빈 입력창을 건너뛴 마지막 내용입니다.
+- `DSTALL`은 dori 레지스트리 상태가 `working`인 hc 레인의 진행 흔적을 봅니다.
+  `paused`, 닫힘, `done-claimed`, `verified-done` 레인은 빠집니다. 진행 흔적은 마지막 `kind` 보고의 `at`,
+  `hc --json get`의 `status_ms`(없으면 `created_ms`), 같은 조회의 터미널 cwd와 status.app으로 찾은 세션 기록의 mtime 중
+  가장 최근 시각입니다. adopt 등록부의 기본 cwd는 쓰지 않으며, 터미널 cwd가 없으면 등록부로 대체하지 않습니다.
+  같은 cwd의 하위 작업 세션도 셉니다. 이 시각부터 `--stall-after` 이상 지나면
+  hc 단어가 `working`, `done`, `compacting` 등 무엇이든 알립니다. `<분>`은 그 시각부터 지난 시간입니다.
+  omo, omp, codex 기록을 찾으며, omp/codex는 앞 64KB의 완성된 줄들에서 session/session_meta의 cwd를
+  찾아 기억하고 이후에는 파일 내용 대신 mtime을 봅니다. omp의 title 줄 뒤에 오는 session 줄도 찾습니다.
+  메타데이터가 아직 없으면 파일이 바뀐 뒤 다시 보고, changes.jsonl 같은 변경 기록은 세션으로 보지 않습니다.
+  agy처럼 cwd로 기록을 찾을 수 없거나 기록이 없는 레인은 hc가
+  `working`이면 긴 작업의 오탐을 피하려고 알리지 않고, 그 밖의 단어이면 보고·상태 시각으로 판단합니다.
+  마지막 줄은 `hc --json read` 화면에서 빈 줄, 경계선, 빈 입력창을 건너뛴 마지막 내용입니다.
   `error`이면 `status_ms`부터 2분(옵션 없는 상수) 넘게 이어졌을 때 `DSTALL <lane> <분> error: <status.msg 한 줄>`로
   알립니다. 스스로 다시 시도해 2분 안에 살아나는 짧은 오류는 알리지 않고, `status_ms`가 없으면 알리지 않습니다.
-- 같은 멈춤과 오류는 받는 쪽 상태가 레인별 기준 시각을 기억해 한 번만 출력합니다. 다시 `working`이 된 뒤
-  또 멈추거나 새 `kind` 보고 뒤 다시 조용해지면 새 멈춤으로, 다시 일하다가 또 `error`가 나면 새 오류로
+- 같은 멈춤과 오류는 받는 쪽 상태가 레인별 기준 시각을 기억해 한 번만 출력합니다. 상태 전환,
+  새 `kind` 보고, 세션 기록 증가 뒤 다시 조용해지면 새 멈춤으로, 다시 일하다가 또 `error`가 나면 새 오류로
   한 번 더 알립니다. 받는 쪽을 다시 켜도 이미 알린 멈춤과 오류는 되풀이하지 않습니다.
 - 연결이 끊기거나 보내는 쪽이 멈추면(주기의 세 배 + 30초 동안 소식이 없으면) watch가 다시 연결합니다.
   보내는 쪽은 받는 쪽이 stdin을 닫거나 출력이 끊기면 끝나지만, 정확함은 그것에 기대지 않습니다.

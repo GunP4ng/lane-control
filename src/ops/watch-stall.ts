@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ADAPTERS } from "../adapters/index.ts";
 import { stripAnsi } from "../screen.ts";
 import type { Runner } from "../types.ts";
 import { doriStateDir } from "./pending-store.ts";
@@ -23,9 +24,10 @@ export interface StalledItem {
 export interface StallTimes {
   readonly nowMs: number;
   readonly stallAfterMs: number;
-  readonly idleSinceMs: number | null;
+  readonly statusSinceMs: number | null;
   readonly createdMs: number | null;
   readonly reportMs: number | null;
+  readonly sessionMs?: number | null;
 }
 
 export interface ErrorTimes {
@@ -67,14 +69,11 @@ function statusMessage(value: unknown): string {
   return isRecord(value) && typeof value.msg === "string" ? value.msg : "";
 }
 
-/**
- * hc get has no last-output timestamp. status_ms is when the status word last changed, so for an idle
- * lane it is the start of the idle period; created_ms is the fallback when the program never reported one.
- */
+/** Progress is the newest report, status transition, or transcript mtime. */
 export function stallInfo(times: StallTimes): { readonly key: string; readonly minutes: number } | null {
-  const activity = times.idleSinceMs ?? times.createdMs;
-  if (activity === null) return null;
-  const last = times.reportMs === null ? activity : Math.max(activity, times.reportMs);
+  const last = Math.max(times.statusSinceMs ?? times.createdMs ?? -Infinity,
+    times.reportMs ?? -Infinity, times.sessionMs ?? -Infinity);
+  if (!Number.isFinite(last)) return null;
   const age = times.nowMs - last;
   if (age < times.stallAfterMs) return null;
   return { key: String(last), minutes: Math.max(1, Math.floor(age / 60_000)) };
@@ -117,7 +116,7 @@ export function lastKindReportMs(path: string): number | null {
     }
     if (!isRecord(record) || typeof record.kind !== "string" || typeof record.at !== "string") continue;
     const at = Date.parse(record.at);
-    if (Number.isFinite(at)) last = at;
+    if (Number.isFinite(at)) last = Math.max(last ?? -Infinity, at);
   }
   return last;
 }
@@ -158,13 +157,11 @@ export async function stalledItems(input: StalledItemsInput): Promise<StalledIte
     if (typeof row.address !== "string") continue;
     const lane = input.lanes.get(row.address);
     if (!lane || lane.status !== "working") continue;
-    const word = statusWord(row.status);
-    // omp reports done, not idle, whenever its turn ends; an unfinished lane is still registered as working.
-    if (word !== "idle" && word !== "done" && word !== "error") continue;
     const got = await input.runner(["hc", "--json", "get", row.address], { env: input.env, timeoutMs: 15_000 });
     if (got.code !== 0) throw new Error(`hc get ${row.address} failed: ${(got.stderr || got.stdout).trim()}`);
     const terminal: unknown = JSON.parse(got.stdout);
-    if (!isRecord(terminal) || statusWord(terminal.status) !== word) continue;
+    if (!isRecord(terminal)) continue;
+    const word = statusWord(terminal.status);
     if (word === "error") {
       const info = errorInfo({ nowMs: input.nowMs, errorSinceMs: finite(terminal.status_ms) });
       if (!info) continue;
@@ -174,12 +171,20 @@ export async function stalledItems(input: StalledItemsInput): Promise<StalledIte
       });
       continue;
     }
+    const cwd = typeof terminal.cwd === "string" ? terminal.cwd : undefined;
+    const app = isRecord(terminal.status) && typeof terminal.status.app === "string"
+      ? terminal.status.app : undefined;
+    const adapter = ADAPTERS.find((entry) => entry.name === app || entry.herdrAgents.includes(app ?? ""));
+    const sessionMs = cwd ? adapter?.sessionProgressMs?.(cwd, input.env) ?? null : null;
+    // Without a transcript, a long-running foreground task cannot be distinguished from a stall.
+    if (sessionMs === null && word === "working") continue;
     const info = stallInfo({
       nowMs: input.nowMs,
       stallAfterMs: input.stallAfterMs,
-      idleSinceMs: finite(terminal.status_ms),
+      statusSinceMs: finite(terminal.status_ms),
       createdMs: finite(terminal.created_ms),
       reportMs: lastKindReportMs(input.journalPath(lane.key)),
+      sessionMs,
     });
     if (!info) continue;
     const read = await input.runner(["hc", "--json", "read", row.address], { env: input.env, timeoutMs: 15_000 });

@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { collectJsonlFiles, createSessionProgressReader } from "./session-files.ts";
 import { join } from "node:path";
 import { defaultLanePrompt, homeDir, resolveLinuxBinary } from "../config.ts";
 import { paneGet, paneRead, paneSendKeys } from "../runtime.ts";
@@ -22,30 +23,7 @@ function codexSessionsRoot(env: Readonly<Record<string, string | undefined>>): s
   return join(codexHome, "sessions");
 }
 
-function collectJsonlFiles(root: string, sinceMs: number): Array<{ path: string; mtime: number }> {
-  if (!existsSync(root)) return [];
-  const results: Array<{ path: string; mtime: number }> = [];
-  const walk = (target: string): void => {
-    let st;
-    try {
-      st = statSync(target);
-    } catch {
-      return;
-    }
-    if (st.isFile()) {
-      if (target.endsWith(".jsonl") && (sinceMs <= 0 || st.mtimeMs >= sinceMs)) {
-        results.push({ path: target, mtime: st.mtimeMs });
-      }
-      return;
-    }
-    if (!st.isDirectory()) return;
-    for (const entry of readdirSync(target)) {
-      walk(join(target, entry));
-    }
-  };
-  walk(root);
-  return results.sort((a, b) => b.mtime - a.mtime);
-}
+const sessionProgress = createSessionProgressReader("codex");
 
 function extractCodexUserText(row: Record<string, unknown>): string {
   const payload = row.payload as Record<string, unknown> | undefined;
@@ -171,6 +149,9 @@ export const codexAdapter: HarnessAdapter = {
   name: "codex",
   launchMode: "herdr-adopt",
   herdrAgents: ["codex"],
+  sessionProgressMs(cwd, env) {
+    return sessionProgress(codexSessionsRoot(env), cwd);
+  },
 
   parseModel(raw: string): ParsedModel | null {
     if (!raw.startsWith("codex:")) return null;

@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { collectJsonlFiles } from "./session-files.ts";
 import { join } from "node:path";
 import { homeDir } from "../config.ts";
 import { paneRead, paneSendKeys } from "../runtime.ts";
@@ -39,23 +40,8 @@ function findOmoSessionLog(
   marker: string,
   sinceMs: number,
 ): string | null {
-  if (!existsSync(sessionDir)) return null;
-  let files: string[];
-  try {
-    const stat = statSync(sessionDir);
-    files = stat.isFile()
-      ? [sessionDir]
-      : readdirSync(sessionDir)
-          .filter((name) => name.endsWith(".jsonl"))
-          .sort()
-          .map((name) => join(sessionDir, name));
-  } catch {
-    return null;
-  }
-
-  for (const filePath of files) {
+  for (const { path: filePath } of collectJsonlFiles(sessionDir, sinceMs)) {
     try {
-      if (sinceMs > 0 && statSync(filePath).mtimeMs < sinceMs) continue;
       const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
       for (const line of lines) {
         if (!line.includes(marker)) continue;
@@ -86,6 +72,9 @@ export const omoAdapter: HarnessAdapter = {
   name: "omo",
   launchMode: "dori-launch",
   herdrAgents: ["pi", "omo"],
+  sessionProgressMs(cwd, env) {
+    return collectJsonlFiles(omoSessionDirForCwd(cwd, env), 0)[0]?.mtime ?? null;
+  },
 
   parseModel(raw: string): ParsedModel | null {
     if (raw.startsWith("agy:") || raw.startsWith("codex:") || raw.startsWith("omp:")) return null;
