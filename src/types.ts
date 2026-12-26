@@ -102,6 +102,9 @@ export interface HarnessAdapter {
   readonly launchMode: "dori-launch" | "herdr-adopt";
   readonly herdrAgents: readonly string[];
 
+  /** Latest transcript mtime for this cwd, including child sessions; null means no evidence available. */
+  sessionProgressMs?(cwd: string, env: Readonly<Record<string, string | undefined>>): number | null;
+
   parseModel(spec: string): ParsedModel | null;
 
   /** 1. Launch command / plan */

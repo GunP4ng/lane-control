@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
-import { errorInfo, lastMeaningfulLine, stallInfo } from "../src/ops/watch-stall.ts";
+import { errorInfo, hcLaneMap, lastMeaningfulLine, stalledItems, stallInfo } from "../src/ops/watch-stall.ts";
+import { omoSessionDirForCwd } from "../src/adapters/omo.ts";
 import { namedHostsFixture } from "./fixtures/named-hosts.ts";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
@@ -48,6 +49,8 @@ esac
   const env = {
     ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, LANE_HOST: "local", LANE_IN_REMOTE: "",
     DORI_STATE_DIR: state, OMO_SESSIONS_DIR: join(root, "sessions"),
+    CODEX_HOME: join(root, ".codex"), PI_CODING_AGENT_DIR: join(root, ".omp", "agent"),
+    OMP_PROFILE: "", PI_PROFILE: "",
   };
   const watchState = join(root, "watch-state");
   const journal = (lane: string) => {
@@ -71,9 +74,10 @@ esac
     writeFileSync(join(root, "hc-ls.json"), JSON.stringify({ terminals: rows }));
   const hcGet = (address: string, input: {
     readonly state?: string; readonly statusMs?: number | null; readonly createdMs?: number; readonly msg?: string;
+    readonly cwd?: string;
   }) =>
     writeFileSync(join(root, `hc-get-${address}.json`), JSON.stringify({
-      address, state: "live", created_ms: input.createdMs ?? 0, status_ms: input.statusMs ?? null,
+      address, cwd: input.cwd, state: "live", created_ms: input.createdMs ?? 0, status_ms: input.statusMs ?? null,
       status: { app: "omo", state: input.state ?? "idle", ...(input.msg !== undefined ? { msg: input.msg } : {}) },
     }));
   const hcRead = (address: string, text: string) =>
@@ -113,6 +117,82 @@ esac
 }
 
 const reports = (lines: readonly string[]) => lines.filter((line) => line.startsWith("DREPORT "));
+
+for (const scenario of [
+  { name: "working with a transcript quiet for forty minutes alerts", word: "working", recent: false, child: false, done: false, alerts: 1 },
+  { name: "working with a growing transcript does not alert", word: "working", recent: true, child: false, done: false, alerts: 0 },
+  { name: "an unknown compacting status quiet for forty minutes alerts", word: "compacting", recent: false, child: false, done: false, alerts: 1 },
+  { name: "done with a growing child transcript does not alert", word: "done", recent: false, child: true, done: false, alerts: 0 },
+  { name: "a completed lane never alerts for an old transcript", word: "done", recent: false, child: false, done: true, alerts: 0 },
+]) {
+  for (const harness of ["omo", "omp", "codex"]) {
+  test(`progress: ${harness} ${scenario.name}`, async () => {
+    const f = fixture();
+    const now = Date.parse("2026-12-26T12:00:00Z");
+    const old = now - 40 * 60_000;
+    const cwd = join(f.root, "work");
+    f.lane("quiet", { terminal: "t1", status: scenario.done ? "done-claimed" : "working" });
+    const dir = harness === "omo" ? omoSessionDirForCwd(cwd, f.env) :
+      harness === "omp" ? join(f.env.PI_CODING_AGENT_DIR, "sessions") : join(f.env.CODEX_HOME, "sessions");
+    mkdirSync(dir, { recursive: true });
+    const parent = join(dir, "parent.jsonl");
+    const header = harness === "codex" ? { type: "session_meta", payload: { cwd, id: "parent" } } :
+      { type: "session", cwd, id: "parent" };
+    writeFileSync(parent, `${JSON.stringify(header)}\n`);
+    utimesSync(parent, old / 1000, (scenario.recent ? now : old) / 1000);
+    if (scenario.child) {
+      const child = join(dir, "child.jsonl");
+      writeFileSync(child, `${JSON.stringify(harness === "codex"
+        ? { type: "session_meta", payload: { cwd, id: "child" } } : { type: "session", cwd, id: "child" })}\n`);
+      utimesSync(child, now / 1000, now / 1000);
+    }
+    f.reportAt("quiet", "last progress", old);
+    const items = await stalledItems({
+      env: f.env, lanes: hcLaneMap(f.env),
+      rows: [{ address: "t1", status: scenario.word }],
+      journalPath: f.journal, nowMs: now, stallAfterMs: 30 * 60_000,
+      runner: async (argv) => ({
+        code: 0, stderr: "", stdout: JSON.stringify(argv[2] === "get"
+          ? { cwd, status: { app: harness, state: scenario.word }, status_ms: old, created_ms: old }
+          : { text: "quiet screen" }),
+      }),
+    });
+    expect(items).toHaveLength(scenario.alerts);
+    if (scenario.alerts) expect(items[0]).toMatchObject({ lane: "quiet", minutes: 40 });
+  });
+  }
+}
+
+test("progress: missing transcripts suppress working only, including unsupported harnesses", async () => {
+  const f = fixture();
+  const now = Date.parse("2026-12-26T12:00:00Z");
+  const old = now - 40 * 60_000;
+  f.lane("quiet", { terminal: "t1" });
+  for (const app of ["omo", "omp", "codex", "antigravity", "unknown"]) {
+    for (const word of ["working", "compacting", "done", "idle", "error"]) {
+      const items = await stalledItems({
+        env: f.env, lanes: hcLaneMap(f.env), rows: [{ address: "t1", status: word }],
+        journalPath: f.journal, nowMs: now, stallAfterMs: 30 * 60_000,
+        runner: async (argv) => ({
+          code: 0, stderr: "", stdout: JSON.stringify(argv[2] === "get"
+            ? { cwd: f.root, status: { app, state: word, msg: "failure" }, status_ms: old }
+            : { text: "quiet screen" }),
+        }),
+      });
+      expect(items).toHaveLength(word === "working" ? 0 : 1);
+      if (word === "error") expect(items[0]?.key).toBe(`error:${old}`);
+    }
+  }
+});
+
+test("progress age can use transcripts or reports even without hc timestamps", () => {
+  const now = Date.parse("2026-12-26T12:00:00Z");
+  const old = now - 40 * 60_000;
+  const input = { nowMs: now, stallAfterMs: 30 * 60_000, statusSinceMs: null, createdMs: null, reportMs: null };
+  expect(stallInfo({ ...input, sessionMs: old })).toEqual({ key: String(old), minutes: 40 });
+  expect(stallInfo({ ...input, reportMs: old })).toEqual({ key: String(old), minutes: 40 });
+  expect(stallInfo(input)).toBeNull();
+});
 
 test("a reader left behind by a dropped connection cannot take reports from the receiver", async () => {
   const f = fixture();
@@ -330,6 +410,36 @@ test("a configured remote host is read over its SSH/WSL route with the receiver 
   expect(JSON.parse(readFileSync(join(stateDir, "workstation.json"), "utf8")).cursors["remote-lane"].line).toBe(2);
 });
 
+test("a working transcript stall reaches DSTALL once and a growing child suppresses it after restart", async () => {
+  const f = fixture();
+  const now = Date.now();
+  const old = now - 40 * 60_000;
+  const cwd = join(f.root, "work");
+  const sessions = omoSessionDirForCwd(cwd, f.env);
+  mkdirSync(sessions, { recursive: true });
+  const parent = join(sessions, "parent.jsonl");
+  writeFileSync(parent, "{}\n");
+  utimesSync(parent, old / 1000, old / 1000);
+  f.lane("quiet", { terminal: "t1" });
+  f.hcList([{ address: "t1", status: "working" }]);
+  f.hcGet("t1", { state: "working", statusMs: old, createdMs: old, cwd });
+  f.hcRead("t1", "quiet screen");
+  const first = f.watch();
+  await waitFor("working DSTALL", () => first.lines.includes("DSTALL quiet 40 quiet screen"));
+  const pass = f.hcCalls();
+  await waitFor("repeat ticks", () => f.hcCalls() >= pass + 2);
+  await first.stop();
+  expect(first.lines.filter((line) => line.startsWith("DSTALL "))).toEqual(["DSTALL quiet 40 quiet screen"]);
+  const child = join(sessions, "child.jsonl");
+  writeFileSync(child, "{}\n");
+  const second = f.watch();
+  await second.initialized();
+  const resumed = f.hcCalls();
+  await waitFor("child activity ticks", () => f.hcCalls() >= resumed + 2);
+  await second.stop();
+  expect(second.lines.filter((line) => line.startsWith("DSTALL "))).toEqual([]);
+});
+
 test("an hc lane idle past the limit since its last report and screen activity is reported once", async () => {
   const f = fixture();
   const start = Date.now();
@@ -439,17 +549,17 @@ test("paused, closed and done-claimed lanes are not reported as stalled", async 
   expect(w.lines.filter((line) => line.startsWith("DSTALL "))).toEqual([]);
 });
 
-test("stall age uses the newer of the idle start and last kind report with an injected clock", () => {
+test("stall age uses the newer of the status transition and last kind report with an injected clock", () => {
   const now = Date.parse("2026-12-26T00:00:00.000Z");
   const limit = 30 * 60_000;
   const hour = 60 * 60_000;
-  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - 40 * 60_000, reportMs: now - 31 * 60_000, createdMs: now - hour }))
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, statusSinceMs: now - 40 * 60_000, reportMs: now - 31 * 60_000, createdMs: now - hour }))
     .toEqual({ key: String(now - 31 * 60_000), minutes: 31 });
-  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - 40 * 60_000, reportMs: now - 29 * 60_000, createdMs: now - hour })).toBeNull();
-  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - 29 * 60_000, reportMs: now - 40 * 60_000, createdMs: now - hour })).toBeNull();
-  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: now - limit, reportMs: null, createdMs: now - hour }))
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, statusSinceMs: now - 40 * 60_000, reportMs: now - 29 * 60_000, createdMs: now - hour })).toBeNull();
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, statusSinceMs: now - 29 * 60_000, reportMs: now - 40 * 60_000, createdMs: now - hour })).toBeNull();
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, statusSinceMs: now - limit, reportMs: null, createdMs: now - hour }))
     .toEqual({ key: String(now - limit), minutes: 30 });
-  expect(stallInfo({ nowMs: now, stallAfterMs: limit, idleSinceMs: null, reportMs: null, createdMs: now - 45 * 60_000 }))
+  expect(stallInfo({ nowMs: now, stallAfterMs: limit, statusSinceMs: null, reportMs: null, createdMs: now - 45 * 60_000 }))
     .toEqual({ key: String(now - 45 * 60_000), minutes: 45 });
 });
 

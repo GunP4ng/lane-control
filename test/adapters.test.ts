@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agyAdapter } from "../src/adapters/agy.ts";
@@ -23,6 +23,42 @@ afterEach(() => {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
+
+for (const adapter of [codexAdapter, ompAdapter]) {
+  test(`${adapter.name} progress tracks nested children and ignores other working directories`, () => {
+    const root = makeTempDir();
+    const cwd = join(root, "work");
+    const env = { HOME: root, CODEX_HOME: join(root, ".codex"),
+      PI_CODING_AGENT_DIR: join(root, ".omp", "agent"), OMP_PROFILE: "", PI_PROFILE: "" };
+    const sessions = adapter.name === "codex" ? join(env.CODEX_HOME, "sessions") :
+      join(env.PI_CODING_AGENT_DIR, "sessions");
+    const nested = join(sessions, "nested");
+    mkdirSync(nested, { recursive: true });
+    const now = Date.parse("2026-12-26T12:00:00Z");
+    const old = now - 40 * 60_000;
+    const parent = join(sessions, "parent.jsonl");
+    const unrelated = join(sessions, "other.jsonl");
+    for (const [path, sessionCwd, time] of [[parent, cwd, old], [unrelated, join(root, "other"), now]] as const) {
+      const header = adapter.name === "codex" ? { type: "session_meta", payload: { cwd: sessionCwd } } :
+        { type: "session", cwd: sessionCwd };
+      writeFileSync(path, `${JSON.stringify(header)}\n`);
+      utimesSync(path, time / 1000, time / 1000);
+    }
+    expect(adapter.sessionProgressMs!(cwd, env)).toBe(old);
+    appendFileSync(parent, '{"type":"tool_result"}\n');
+    utimesSync(parent, now / 1000, now / 1000);
+    expect(adapter.sessionProgressMs!(cwd, env)).toBe(now);
+    const child = join(nested, "child.jsonl");
+    const header = adapter.name === "codex" ? { type: "session_meta", payload: { cwd, id: "child" } } :
+      { type: "session", cwd, id: "child" };
+    writeFileSync(child, `${JSON.stringify(header)}\n`);
+    utimesSync(child, (now + 1000) / 1000, (now + 1000) / 1000);
+    expect(adapter.sessionProgressMs!(cwd, env)).toBe(now + 1000);
+    rmSync(child);
+    expect(adapter.sessionProgressMs!(cwd, env)).toBe(now);
+    expect(adapter.sessionProgressMs!(join(root, "missing"), env)).toBeNull();
+  });
+}
 
 describe("model specification parsing", () => {
   test("parses valid omo, agy, codex, and omp specs", () => {
