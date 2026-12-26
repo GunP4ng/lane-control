@@ -180,8 +180,10 @@ async function watchSource(source: string, opts: WatchOptions): Promise<void> {
       case "stalled": {
         for (const item of msg.items) {
           if (state.stalls[item.lane] === item.key) continue;
-          const line = item.line ? ` ${oneLine(item.line).slice(0, TEXT_LIMIT)}` : "";
-          opts.out(`DSTALL ${item.lane} ${item.minutes}${line}`);
+          const detail = item.error !== undefined
+            ? ` error: ${oneLine(item.error).slice(0, TEXT_LIMIT)}`.trimEnd()
+            : item.line ? ` ${oneLine(item.line).slice(0, TEXT_LIMIT)}` : "";
+          opts.out(`DSTALL ${item.lane} ${item.minutes}${detail}`);
           state.stalls[item.lane] = item.key;
           saveState(path, state);
         }
