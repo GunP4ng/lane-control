@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { omoSessionDirForCwd } from "../src/adapters/omo.ts";
 import { shellQuote } from "../src/exec.ts";
@@ -262,6 +262,8 @@ function envFor(fixture: Fixture): Env {
     HOME: fixture.home,
     DORI_CONFIG: fixture.configPath,
     DORI_STATE_DIR: fixture.stateDir,
+    DORI_SCRIPTS_DIR: process.env.DORI_SCRIPTS_DIR ??
+      join(homedir(), ".bun/install/global/node_modules/dori-mode-scripts/src"),
     LANE_HOST: "local",
     LANE_IN_REMOTE: "1",
     PATH: process.env.PATH,

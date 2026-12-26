@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { reconcilePendingInstructions } from "../src/ops/pending-instructions.ts";
 import { runSend } from "../src/ops/send.ts";
@@ -37,7 +37,11 @@ function queueFixture() {
   const instructionFile = join(root, "instruction.md");
   writeFileSync(instructionFile, "GAP: pending guard\nCONFLICT: none\nOWNER: lead\nDo the queued work\n");
   const marker = "[lane-send-queued-fixture]";
-  const env = { HOME: root, LANE_HOST: "local" };
+  const env = {
+    HOME: root, LANE_HOST: "local",
+    DORI_SCRIPTS_DIR: process.env.DORI_SCRIPTS_DIR ??
+      join(homedir(), ".bun/install/global/node_modules/dori-mode-scripts/src"),
+  };
   const queuedRunner = (): Runner => {
     let submitted = false;
     return async (argv) => {
