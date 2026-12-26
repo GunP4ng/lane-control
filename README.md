@@ -201,8 +201,8 @@ lane-control send --stop w5Q:p12
 lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<slash command>"
 ```
 
-등록 lane에 일반 지시를 보내면 완료 상태(`done-claimed`, `verified-done`) 또는 live Done 파일을 확인해, 해당 파일을 같은 폴더의 `.previous-<고유값>`으로 보관하고 공식 dori Registry로 `working`을 기록한 뒤 전송합니다. 전달 미확인·대기열 접수·전송 실패면 이전 파일과 상태를 복원하되 새 Done 파일이나 이후 변경된 상태는 덮어쓰지 않습니다. `LANE_REOPENED` 한 줄로 알리며 `--command`, `--check`, `--verify`, `--stop`은 완료를 변경하지 않습니다.
-이미 종료 중인 dori watch와의 경쟁을 취소할 수는 없으므로, 전달 확인 뒤 등록부와 터미널을 다시 읽어 닫혔으면 성공 대신 `LANE_SEND_FAIL lane closed; launch a new lane`과 nonzero를 반환합니다.
+등록 lane에 일반 지시를 보내면 완료 상태(`done-claimed`, `verified-done`) 또는 live Done 파일을 확인해, 해당 파일을 같은 폴더의 `.previous-<고유값>`으로 보관하고 공식 dori Registry로 `working`을 기록한 뒤 전송합니다. 전달이나 대기열 접수가 확인되면 열린 상태를 유지하며, 둘 다 확인되지 않은 경우에만 이전 파일과 상태를 복원하되 새 Done 파일이나 이후 변경된 상태는 덮어쓰지 않습니다. `LANE_REOPENED` 한 줄로 알리며 `--command`, `--check`, `--verify`, `--stop`은 완료를 변경하지 않습니다.
+이미 종료 중인 dori watch와의 경쟁을 취소할 수는 없으므로, 전달 또는 접수 확인 뒤 등록부와 터미널을 다시 읽어 닫혔으면 성공·접수 영수증 대신 `LANE_SEND_FAIL lane closed; launch a new lane`과 nonzero를 반환합니다.
 
 작업 중인 `agy` 화면에 `Press up to edit queued messages`가 보이고 전송 마커가 transcript에 없으면 `send`가 `alt+m`을 한 번 보낸 뒤 다시 전달을 확인합니다. `--verify`와 `--check`는 키를 보내지 않습니다.
 
@@ -213,8 +213,9 @@ lane-control send --command [--harness omo|agy|codex] [--timeout N] <pane> "<sla
 `--wait-delivery N`은 큐를 처음 확인한 뒤 최대 N초 동안 기록 도착을 기다리며,
 기간이 지나도 미확인이면 `QUEUED`/3을 유지합니다. 일반 전달 실패는 `FAIL`/1입니다.
 
-`LANE_SEND_QUEUED`로 끝난 지시는 `<stateDir>/lanes/<key>/pending-instructions.json`에
-마커, 접수 시각, 지시 파일 경로와 함께 `pending`으로 기록됩니다. 이후 같은 lane 세션 기록에서
+대기열 접수가 확인된 지시는 `<stateDir>/lanes/<key>/pending-instructions.json`에
+마커, 접수 시각, 지시 파일 경로와 함께 즉시 `pending`으로 기록됩니다. 전달 대기가 중단되거나
+끝내 전달되지 않아도 열린 상태와 기록을 유지하며 기존 `instruction_late` 알림 대상이 됩니다. 이후 같은 lane 세션 기록에서
 마커가 사용자 메시지로 확인되면(`send --verify`, `lane-status`, `watch`) 기록이 `delivered`로 바뀌고
 `reports.jsonl`에 `kind=instruction_delivered` 보고가 남습니다. `watch`는 이 확인을 주기적으로 돌리고,
 정한 시간(`--late-after`, 기본 600초) 안에 기록에 나타나지 않은 지시를 `kind=instruction_late`로 한 번 남깁니다.

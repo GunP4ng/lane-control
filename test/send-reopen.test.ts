@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runSend } from "../src/ops/send.ts";
+import { reconcilePendingInstructions } from "../src/ops/pending-instructions.ts";
 import type { Runner } from "../src/types.ts";
 
 // Installed dori is selected by the user's environment, not a bundled dependency.
@@ -43,18 +44,21 @@ async function fixture(status = "done-claimed") {
   let persist = true;
   let queued = false;
   let fail = false;
+  let busy = false;
   let beforeType: (() => Promise<void>) | undefined;
   let afterReceipt: (() => Promise<void>) | undefined;
+  let afterQueued: (() => Promise<void>) | undefined;
   const out: string[] = [];
   const runner: Runner = async (argv) => {
     if (argv[2] === "get") return gone ? { code: 1, stdout: "", stderr: "gone" } : {
       code: 0, stderr: "", stdout: JSON.stringify({ result: { pane: {
-        pane_id: "w1:p1", cwd: root, agent: "omo", agent_status: submitted ? "working" : "idle",
+        pane_id: "w1:p1", cwd: root, agent: "omo", agent_status: busy || submitted ? "working" : "idle",
       } } }),
     };
     if (argv[2] === "read") {
       const screen = submitted && queued ? `${marker}\n↳ up to edit all queued messages\n❯\n───\nworking` : "❯\n───\nworking";
       if (submitted && persist && afterReceipt) { const hook = afterReceipt; afterReceipt = undefined; await hook(); }
+      if (submitted && queued && afterQueued) { const hook = afterQueued; afterQueued = undefined; await hook(); }
       return { code: 0, stdout: screen, stderr: "" };
     }
     if (argv[2] === "send-text") {
@@ -77,9 +81,12 @@ async function fixture(status = "done-claimed") {
   return { root, state, done, bytes, registry, original, out, env, runner, options,
     run: () => runSend({ ...options, mode: "send" }),
     archives: () => readdirSync(root).filter((name) => name.startsWith("result with spaces.json.")),
+    deliver: () => writeFileSync(log, JSON.stringify({ type: "message", message: { role: "user", content: payload } }) + "\n"),
     get writes() { return writes; },
     set persist(value: boolean) { persist = value; }, set queued(value: boolean) { queued = value; },
     set fail(value: boolean) { fail = value; }, set gone(value: boolean) { gone = value; },
+    set busy(value: boolean) { busy = value; },
+    set afterQueued(hook: () => Promise<void>) { afterQueued = hook; },
     set beforeType(hook: () => Promise<void>) { beforeType = hook; },
     set afterReceipt(hook: () => Promise<void>) { afterReceipt = hook; },
   };
@@ -103,20 +110,79 @@ for (const status of ["done-claimed", "verified-done", "working"]) {
   });
 }
 
-for (const failure of ["delivery", "unconfirmed", "queued"]) {
+for (const failure of ["delivery", "unconfirmed"]) {
   test(`restores original Done bytes and claim on ${failure}`, async () => {
     const f = await fixture();
     f.fail = failure === "delivery";
     f.persist = failure === "delivery";
-    f.queued = failure === "queued";
     f.beforeType = async () => { expect(existsSync(f.done)).toBe(false); };
-    expect(await f.run()).toBe(failure === "queued" ? 3 : 1);
+    expect(await f.run()).toBe(1);
     expect(readFileSync(f.done, "utf8")).toBe(f.bytes);
     expect(await f.registry.read(f.original.key)).toEqual(f.original);
     expect(f.archives()).toEqual([]);
     expect(f.out).not.toContain("LANE_SEND_OK");
   });
 }
+
+test("queued instruction keeps a busy completed lane reopened and uses existing late/delivery alerts", async () => {
+  const f = await fixture();
+  f.busy = true;
+  f.persist = false;
+  f.queued = true;
+  expect(await f.run()).toBe(3);
+  expect(f.out.at(-1)).toBe("LANE_SEND_QUEUED accepted; do not resend");
+  expect(existsSync(f.done)).toBe(false);
+  expect(f.archives()).toHaveLength(1);
+  expect(readFileSync(join(f.root, f.archives()[0]!), "utf8")).toBe(f.bytes);
+  expect((await f.registry.read(f.original.key)).status).toBe("working");
+  expect((await f.registry.read(f.original.key)).claim).toBeUndefined();
+  const pendingPath = join(f.state, "lanes", f.original.key, "pending-instructions.json");
+  const [pending] = JSON.parse(readFileSync(pendingPath, "utf8"));
+  expect(pending.status).toBe("pending");
+  const late = { lateAfterMs: 600_000, now: Date.parse(pending.queuedAt) + 600_000 };
+  expect((await reconcilePendingInstructions(f.original.key, f.env, late)).late).toBe(1);
+  expect((await reconcilePendingInstructions(f.original.key, f.env, late)).late).toBe(0);
+  f.deliver();
+  expect((await reconcilePendingInstructions(f.original.key, f.env, late)).delivered).toBe(1);
+  const reports = readFileSync(join(f.state, "lanes", f.original.key, "reports.jsonl"), "utf8")
+    .trim().split("\n").map((line) => JSON.parse(line).kind);
+  expect(reports).toEqual(["instruction_late", "instruction_delivered"]);
+});
+
+for (const closure of ["registry", "terminal"]) {
+  test(`queued acceptance rechecks ${closure} and does not report acceptance on closed lane`, async () => {
+    const f = await fixture();
+    f.busy = true;
+    f.persist = false;
+    f.queued = true;
+    f.afterQueued = async () => {
+      if (closure === "terminal") f.gone = true;
+      else await f.registry.write({ ...f.original, status: "closed", closedAt: new Date().toISOString() });
+    };
+    expect(await f.run()).toBe(1);
+    expect(f.out.some((line) => line.startsWith("LANE_SEND_QUEUED"))).toBe(false);
+    expect(f.out.at(-1)).toContain("lane closed; launch a new lane");
+    if (closure === "registry") expect((await f.registry.read(f.original.key)).status).toBe("closed");
+  });
+}
+
+test("queue acceptance survives an interrupted delivery wait and remains eligible for late alerts", async () => {
+  const f = await fixture();
+  f.busy = true;
+  f.persist = false;
+  f.queued = true;
+  let sleeps = 0;
+  expect(await runSend({ ...f.options, mode: "send", waitDeliverySec: 60,
+    sleep: async () => { if (++sleeps > 1) throw new Error("delivery wait interrupted"); },
+  })).toBe(1);
+  expect((await f.registry.read(f.original.key)).status).toBe("working");
+  expect(existsSync(f.done)).toBe(false);
+  const records = JSON.parse(readFileSync(join(f.state, "lanes", f.original.key, "pending-instructions.json"), "utf8"));
+  expect(records[0].status).toBe("pending");
+  expect((await reconcilePendingInstructions(f.original.key, f.env, {
+    lateAfterMs: 600_000, now: Date.parse(records[0].queuedAt) + 600_000,
+  })).late).toBe(1);
+});
 
 test("refuses an already closed registered lane without typing", async () => {
   const f = await fixture("closed");

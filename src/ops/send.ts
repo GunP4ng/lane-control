@@ -45,21 +45,33 @@ export async function runSend(opts: SendOptions): Promise<number> {
   const paneId = normalizePaneId(opts.pane);
   const out = opts.out ?? console.log;
   let transaction: LaneSendTransaction | undefined;
-  let confirmed = false;
   let keepReopened = false;
   let success: string | undefined;
+  const fail = (error: unknown) => {
+    out(error instanceof Error && error.message.startsWith("LANE_SEND_FAIL")
+      ? error.message : `LANE_SEND_FAIL ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  };
   try {
     const key = findLaneKeyForPane(paneId, env);
     if (!key) return send(opts);
     transaction = await prepareLaneSend(key, env, opts.runner ?? defaultRunner, out);
-    const code = await send({
-      ...opts, env,
-      out: (line) => {
-        if (line === "LANE_SEND_OK" || line.startsWith("WORKFLOW_OK ")) success = line;
-        else out(line);
-      },
-    }, () => { confirmed = true; });
-    if (confirmed || code === 0) {
+    let code: number;
+    try {
+      code = await send({
+        ...opts, env,
+        out: (line) => {
+          if (line === "LANE_SEND_OK" || line.startsWith("WORKFLOW_OK ") ||
+              line.startsWith("LANE_SEND_QUEUED")) success = line;
+          else out(line);
+        },
+      }, () => { keepReopened = true; });
+    } catch (error) {
+      code = fail(error);
+    }
+    if (keepReopened || code === 0) {
+      // Queue acceptance is work too, even if a later delivery wait fails.
+      keepReopened = true;
       // A watch may already have passed its last Done check before this send reopened the lane.
       const open = await transaction.isOpen();
       const pane = await herdrPaneGet(opts.runner ?? defaultRunner, paneId, env);
@@ -67,20 +79,17 @@ export async function runSend(opts: SendOptions): Promise<number> {
         out(CLOSED_SEND);
         return 1;
       }
-      keepReopened = true;
     }
     if (success) out(success);
     return code;
   } catch (error) {
-    out(error instanceof Error && error.message.startsWith("LANE_SEND_FAIL")
-      ? error.message : `LANE_SEND_FAIL ${error instanceof Error ? error.message : String(error)}`);
-    return 1;
+    return fail(error);
   } finally {
     if (transaction && !keepReopened) await transaction.rollback();
   }
 }
 
-async function send(opts: SendOptions, onDelivered?: () => void): Promise<number> {
+async function send(opts: SendOptions, onAccepted?: () => void): Promise<number> {
   const env = opts.mode === "check" ? opts.env ?? process.env
     : resolveHostEnvironment(opts.env ?? process.env);
   const out = opts.out ?? ((line: string) => console.log(line));
@@ -238,7 +247,10 @@ async function send(opts: SendOptions, onDelivered?: () => void): Promise<number
   const marker = opts.marker ?? makeMarker();
   out(`MARKER ${marker}`);
   const instructionFile = opts.mode === "send" ? opts.instructionFile ?? null : null;
+  let queueRecorded = false;
   const recordQueued = (recordPane: PaneInfo) => {
+    onAccepted?.();
+    if (queueRecorded) return;
     try {
       recordQueuedInstruction({
         pane: recordPane,
@@ -249,6 +261,7 @@ async function send(opts: SendOptions, onDelivered?: () => void): Promise<number
         harness: adapter.name,
         env,
       });
+      queueRecorded = true;
     } catch (error) {
       err(`LANE_SEND_WARN could not record queued instruction: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -270,7 +283,7 @@ async function send(opts: SendOptions, onDelivered?: () => void): Promise<number
   let sinceMs = 0;
   let queuedDeadline: number | undefined;
   const delivered = async (logPath: string | null, sessionId?: string | null): Promise<number> => {
-    onDelivered?.();
+    onAccepted?.();
     reportDelivered(logPath);
     if (!opts.workflow) {
       out("LANE_SEND_OK");
@@ -340,8 +353,8 @@ async function send(opts: SendOptions, onDelivered?: () => void): Promise<number
       return delivered(firstCheck.logPath, afterEnterPane.agentSessionId);
     }
     if (firstCheck.queued) {
+      recordQueued(afterEnterPane);
       if (!waitDeliverySec) {
-        recordQueued(afterEnterPane);
         out(opts.workflow ? "WORKFLOW_UNCONFIRMED delivery queued; do not resend" : "LANE_SEND_QUEUED accepted; do not resend");
         return 3;
       }
@@ -370,8 +383,8 @@ async function send(opts: SendOptions, onDelivered?: () => void): Promise<number
     }
     if (verdict.queued) {
       sawQueued = true;
+      recordQueued(currentPane);
       if (!waitDeliverySec) {
-        recordQueued(currentPane);
         out(opts.workflow ? "WORKFLOW_UNCONFIRMED delivery queued; do not resend" : "LANE_SEND_QUEUED accepted; do not resend");
         return 3;
       }
