@@ -6,7 +6,7 @@ import { paneRun } from "../runtime.ts";
 import type { Runner } from "../types.ts";
 import { recoverLane, type LaneRecoveryOutcome } from "./recover-lane.ts";
 import { notifyLead, readLeadPane, reportToDori } from "./recover-report.ts";
-import { prepareLane, readLaneRecords } from "./recover-session.ts";
+import { createOmpSessionDiscovery, prepareLane, readLaneRecords } from "./recover-session.ts";
 import {
   acquireRecoveryLock,
   bootFailureCount,
@@ -94,6 +94,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
 
     const gatedEnv: Record<string, string | undefined> = { ...env, HERDR_GATED: "1" };
     let herdrReady: boolean | undefined;
+    const ompSessions = createOmpSessionDiscovery(gatedEnv);
 
     const leadPane = readLeadPane(env);
     const doriCli = join(
@@ -141,7 +142,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
 
       let prepared;
       try {
-        prepared = await prepareLane(record, { runner, env: gatedEnv });
+        prepared = await prepareLane(record, { runner, env: gatedEnv, ompSessions });
       } catch (error) {
         if (!(error instanceof Error)) throw error;
         prepared = { kind: "failed", line: `FAILED key=${key} terminal-not-ready`, reason: "terminal-not-ready" } as const;
@@ -174,6 +175,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
             key,
             paneId: prepared.paneId,
             goalFile: prepared.goalFile,
+            harness: prepared.harness,
             runner,
             env: gatedEnv,
             sleep,
@@ -192,7 +194,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
       let failureCount: number | undefined;
       if (outcome.ok) {
         clearBootFailure(stateDir, bootId, key);
-        result = `AGENT_RESUMED key=${key} pane=${prepared.paneId} session=${prepared.session} status=working goal=active workload=unverified log=${logPath}`;
+        result = `AGENT_RESUMED key=${key} pane=${prepared.paneId} session=${prepared.session} status=working goal=${outcome.goal} workload=unverified log=${logPath}`;
       } else {
         failures++;
         failureCount = recordBootFailure(stateDir, bootId, key, outcome.reason);

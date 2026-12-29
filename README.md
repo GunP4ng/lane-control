@@ -332,7 +332,19 @@ omo 경로는 `~/.local/bin/omo`를 먼저 쓰고, 없으면 `~/.bun/bin/omo`를
 복구기는 `FAILED reason=session_in_use`로 즉시 보고하고 takeover 질문에 자동으로 답하지 않습니다. 완전한 재부팅 복구 시험은
 원본 omo PID까지 사라진 상태에서 실행합니다.
 
-재개는 다음을 확인합니다.
+omp lane은 명부의 `harness=omp` 또는 omp 기록의 세션 ID·lane 표식으로 구분합니다.
+기록은 omp의 프로필·agent 디렉터리 설정을 따르며, 세션 ID 또는 lane 표식의 후보가 하나일 때만 복구합니다.
+명부 cwd와 기록 cwd가 달라도 복구하며, 새 터미널·`cd`·`--cwd`에는 기록의 cwd를 씁니다.
+후보 탐색은 실행당 한 번, 파일당 최대 64 KiB의 앞부분만 읽습니다.
+`harness=omo` 등 다른 하네스로 명시된 lane과 종료된 lane은 omp 기록을 읽지 않습니다.
+`omp --restore <기록> --model <최초 모델> --thinking <최초 effort>`로 끊긴 턴과 하위 작업을
+이어 갑니다. 모델·effort를 기록에서 읽을 수 없거나 후보가 없거나 여럿이면 새 터미널을 띄우지 않습니다.
+끝의 NUL 바이트만 원본을 `.nul-bak`에 보존한 뒤 자르며, 중간 JSON·UTF-8 손상은 수정하지 않습니다.
+이미 백업이 있으면 UUID를 붙인 새 백업을 남기고 계속합니다. 살아 있는 hc 창과 종료된 lane은 그대로 둡니다.
+omp에는 omo goal 명령이나 이어가기 메시지를 보내지 않으며, 빈 입력창과 working 상태를 확인합니다.
+성공 로그의 goal은 `not-applicable`입니다.
+
+omo 재개는 다음을 확인합니다.
 
 - `Resume <status> goal?` 선택 창은 Enter로 `Resume goal`을 고른 뒤 입력창이 비었는지와 턴이
   시작됐는지(`Working`/`Running` 표시 또는 `agent_status=working`)를 확인합니다.

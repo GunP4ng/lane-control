@@ -22,6 +22,18 @@ export function collectJsonlFiles(root: string, sinceMs: number): SessionFile[] 
   return results.sort((a, b) => b.mtime - a.mtime);
 }
 
+/** Read only complete prefix rows; the caller reuses the bounded buffer across files. */
+export function readJsonlPrefix(path: string, buffer: Buffer): string {
+  const fd = openSync(path, "r");
+  try {
+    const count = readSync(fd, buffer, 0, buffer.length, 0);
+    const end = count === buffer.length ? buffer.lastIndexOf(10, count - 1) + 1 : count;
+    return buffer.toString("utf8", 0, end);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Cache immutable session metadata; incomplete prefixes are retried only when the file changes. */
 export function createSessionProgressReader(format: "omp" | "codex") {
   const limit = 64 * 1024;
