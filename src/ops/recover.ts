@@ -174,6 +174,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
             key,
             paneId: prepared.paneId,
             goalFile: prepared.goalFile,
+            harness: prepared.harness,
             runner,
             env: gatedEnv,
             sleep,
@@ -192,7 +193,7 @@ export async function runRecover(opts: RecoverOptions = {}): Promise<number> {
       let failureCount: number | undefined;
       if (outcome.ok) {
         clearBootFailure(stateDir, bootId, key);
-        result = `AGENT_RESUMED key=${key} pane=${prepared.paneId} session=${prepared.session} status=working goal=active workload=unverified log=${logPath}`;
+        result = `AGENT_RESUMED key=${key} pane=${prepared.paneId} session=${prepared.session} status=working goal=${outcome.goal} workload=unverified log=${logPath}`;
       } else {
         failures++;
         failureCount = recordBootFailure(stateDir, bootId, key, outcome.reason);

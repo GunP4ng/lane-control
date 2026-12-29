@@ -15,7 +15,8 @@ function readCurrent(record: RecoverLaneRecord): JsonRecord | null {
   const id = typeof ref.id === "string" ? ref.id.replace(/^hc:/, "") : "";
   if (ref.runtime !== "hc" || `hc:${id}` !== record.pane ||
       current.closedAt || (current.status ?? "working") !== "working" ||
-      current.cwd !== record.cwd || (current.session ?? "") !== record.session) return null;
+      current.cwd !== record.cwd || (current.session ?? "") !== record.session ||
+      (current.harness ?? "") !== (record.harness ?? "")) return null;
   return current;
 }
 

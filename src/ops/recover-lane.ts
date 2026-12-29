@@ -3,6 +3,8 @@ import { paneGet, paneRead, paneRun, paneSendKeys } from "../runtime.ts";
 import type { Runner } from "../types.ts";
 import { CONTINUATION_MESSAGE, evaluateRecoveryScreen } from "./recover-screen.ts";
 import { runSend } from "./send.ts";
+import { parsePromptScreen } from "../screen.ts";
+import { resolveOmpAgentStatus } from "../adapters/omp.ts";
 
 const MAX_RESUME_ATTEMPTS = 3;
 const RESUME_GRACE_POLLS = 1;
@@ -12,6 +14,7 @@ export interface LaneRecoveryContext {
   readonly key: string;
   readonly paneId: string;
   readonly goalFile: string;
+  readonly harness?: "omp";
   readonly runner: Runner;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly sleep: (ms: number) => Promise<void>;
@@ -22,7 +25,7 @@ export interface LaneRecoveryContext {
 }
 
 export type LaneRecoveryOutcome =
-  | { readonly ok: true; readonly status: "working"; readonly goal: "active" }
+  | { readonly ok: true; readonly status: "working"; readonly goal: "active" | "not-applicable" }
   | { readonly ok: false; readonly reason: string; readonly status: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -89,6 +92,18 @@ export async function recoverLane(ctx: LaneRecoveryContext): Promise<LaneRecover
     }
     const live = await paneGet(ctx.runner, ctx.paneId, ctx.env);
     lastStatus = live?.agentStatus ?? "unknown";
+    if (ctx.harness === "omp") {
+      // --restore owns interrupted turns and child tasks. Never send omo goal commands or
+      // continuation prompts into an omp session.
+      const { typed } = parsePromptScreen(screenText, {
+        prefixes: ["╰─", "╰"], placeholders: [/^[─━╭╮╰╯│]+$/, /^Ask anything/i, /^Type a message/i],
+      });
+      const status = resolveOmpAgentStatus(live?.agent ?? "", lastStatus, screenText);
+      if (typed === "" && status === "working") {
+        return { ok: true, status: "working", goal: "not-applicable" };
+      }
+      continue;
+    }
     const goalStatus = readGoalStatus(ctx.goalFile);
     const screen = evaluateRecoveryScreen(screenText);
     const promptEmpty = screen.typed === "";

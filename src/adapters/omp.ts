@@ -35,7 +35,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function ompSessionsRoot(env: Readonly<Record<string, string | undefined>>): string {
+export function ompSessionsRoot(env: Readonly<Record<string, string | undefined>>): string {
   const configDir = env.PI_CONFIG_DIR?.trim() || ".omp";
   const profile = (env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE)?.trim();
   if (profile) return join(homeDir(env), configDir, "profiles", profile, "agent", "sessions");

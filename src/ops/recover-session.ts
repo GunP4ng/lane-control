@@ -1,7 +1,10 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, constants, existsSync, readdirSync, readFileSync, truncateSync } from "node:fs";
 import { join } from "node:path";
+import { isUtf8 } from "node:buffer";
 import { omoSessionDirForCwd } from "../adapters/omo.ts";
-import { homeDir } from "../config.ts";
+import { homeDir, resolveLinuxBinary } from "../config.ts";
+import { ompAdapter, ompSessionsRoot } from "../adapters/omp.ts";
+import { collectJsonlFiles } from "../adapters/session-files.ts";
 import { shellQuote } from "../exec.ts";
 import { paneProbe } from "../runtime.ts";
 import type { Runner } from "../types.ts";
@@ -18,6 +21,7 @@ export interface RecoverLaneRecord {
   readonly pane: string;
   readonly cwd: string;
   readonly session: string;
+  readonly harness?: string;
 }
 
 export interface PrepareLaneContext {
@@ -34,6 +38,7 @@ export type PrepareLaneResult =
     readonly session: string;
     readonly goalFile: string;
     readonly startCommand: string;
+    readonly harness?: "omp";
   };
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -103,6 +108,7 @@ export function readLaneRecords(stateDir: string): RecoverLaneRecord[] {
       pane: runtime === "hc" && !pane.startsWith("hc:") ? `hc:${pane}` : pane,
       cwd: laneText(parsed.cwd),
       session: laneText(parsed.session),
+      harness: laneText(parsed.harness),
     });
   }
   return records;
@@ -180,6 +186,63 @@ function failed(line: string, reason: string): PrepareLaneResult {
   return { kind: "failed", line, reason };
 }
 
+function ompCandidates(record: RecoverLaneRecord, ctx: PrepareLaneContext): string[] {
+  return collectJsonlFiles(ompSessionsRoot(ctx.env), 0).filter(({ path }) => {
+    const rows = readFileSync(path, "utf8").replace(/\0+$/, "").split(/\r?\n/).map(parseJsonText);
+    const header = rows.find(row => row?.type === "session");
+    if (header?.cwd !== record.cwd) return false;
+    if (record.session) return header.id === record.session;
+    return rows.some(row => row !== null && userMessageText(row).includes(`You are the ${record.key} lane`));
+  }).map(file => file.path);
+}
+
+async function prepareOmp(
+  record: RecoverLaneRecord, ctx: PrepareLaneContext, files: string[], replaceTerminal: boolean,
+): Promise<PrepareLaneResult> {
+  const fail = (reason: string) => failed(`FAILED key=${record.key} ${reason} workload=unverified`, reason);
+  if (files.length !== 1) return fail(files.length ? "ambiguous-session" : "missing-session");
+  const file = files[0]!;
+  const bytes = readFileSync(file);
+  let end = bytes.length;
+  while (end > 0 && bytes[end - 1] === 0) end--;
+  const content = bytes.subarray(0, end);
+  if (!isUtf8(content)) return fail("corrupt-session");
+  const rows: JsonRecord[] = [];
+  for (const line of content.toString("utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const row = parseJsonText(line);
+    if (!row) return fail("corrupt-session");
+    rows.push(row);
+  }
+  const header = rows.find(row => row.type === "session");
+  if (!header || typeof header.id !== "string" || !header.id || header.cwd !== record.cwd) return fail("session-mismatch");
+  // Restore the launch settings, not a later fallback/model switch.
+  const model = rows.find(row => row.type === "model_change")?.model;
+  const effort = rows.find(row => row.type === "thinking_level_change")?.thinkingLevel;
+  if (typeof model !== "string" || typeof effort !== "string") return fail("missing-model-settings");
+  try {
+    if (!ompAdapter.parseModel(`omp:${model}:${effort}`)) return fail("invalid-model-settings");
+  } catch {
+    return fail("invalid-model-settings");
+  }
+  const bin = resolveLinuxBinary("omp", ctx.env, ctx.env.LANE_OMP_BIN);
+  if (!bin) return fail("missing-omp");
+  if (end !== bytes.length) {
+    // Exclusive backup: never overwrite evidence from a previous repair.
+    copyFileSync(file, `${file}.nul-bak`, constants.COPYFILE_EXCL);
+    truncateSync(file, end);
+  }
+  const session = header.id;
+  const paneId = replaceTerminal ? await replaceHcTerminal(record, ctx, session) : record.pane;
+  if (paneId === null) return fail("registry-changed");
+  const argv = [bin.path, "--restore", file, "--model", model, "--thinking", effort,
+    "--cwd", record.cwd, "--approval-mode", "yolo"];
+  return {
+    kind: "ready", paneId, session, goalFile: "", harness: "omp",
+    startCommand: `cd ${shellQuote(record.cwd)} && ${argv.map(shellQuote).join(" ")}`,
+  };
+}
+
 export async function prepareLane(
   record: RecoverLaneRecord,
   ctx: PrepareLaneContext,
@@ -207,6 +270,12 @@ export async function prepareLane(
   }
 
   const cwd = record.cwd;
+  if (!record.harness || record.harness === "omp") {
+    const candidates = ompCandidates(record, ctx);
+    if (record.harness === "omp" || candidates.length > 0) {
+      return prepareOmp(record, ctx, candidates, replaceTerminal);
+    }
+  }
   const sessionDir = omoSessionDirForCwd(cwd, ctx.env);
   let session = record.session;
   if (!session) {
