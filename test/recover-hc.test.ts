@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { omoSessionDirForCwd } from "../src/adapters/omo.ts";
@@ -33,9 +33,9 @@ function fixture(omp = false) {
     JSON.stringify({ version: 1, goal: { status: "active" } }));
   const laneFile = join(stateDir, "lanes/hc-lane.json");
   const lane = {
-    key: "hc-lane", title: "Keep title", status: "working", cwd, session,
+    key: "hc-lane", title: "Keep title", status: "working", cwd: omp ? home : cwd, session,
     pane: "t7", sessionRef: { runtime: "hc", id: "t7", group: "dori-group" },
-    brief: "/brief.md", done: "file /done.json json:.done=true",
+    brief: omp ? join(cwd, "brief.md") : "/brief.md", done: "file /done.json json:.done=true",
     history: [{ at: "yesterday", status: "working", note: "Keep history" }],
     receipt: { proof: "keep" }, budget: { wallMinutes: 20 }, custom: { keep: true },
   };
@@ -54,6 +54,8 @@ function fixture(omp = false) {
     rmSync(sessionDir, { recursive: true });
     mkdirSync(join(home, ".omp/agent/sessions/work"), { recursive: true });
     writeFileSync(ompFile, ompRows);
+    writeFileSync(join(home, ".omp/agent/sessions/work/neighbor.jsonl"),
+      ompRows.replaceAll(session, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee").replaceAll("hc-lane", "neighbor-lane"));
     const binDir = join(home, ".local/bin");
     mkdirSync(binDir, { recursive: true });
     writeFileSync(join(binDir, "omp"), "#!/bin/sh\nexit 0\n");
@@ -142,6 +144,11 @@ test("omp-only registry discovers the lane and restores the original model and e
   expect(sends[0]?.at(-1)).toContain(`--restore ${f.ompFile}`);
   expect(sends[0]?.at(-1)).toContain("--model provider/original-model --thinking high");
   expect(sends[0]?.at(-1)).not.toContain("--session");
+  expect(sends[0]?.at(-1)).toContain(`cd ${f.cwd} &&`);
+  expect(sends[0]?.at(-1)).toContain(`--cwd ${f.cwd}`);
+  const create = f.calls.find(a => a[0] === "hc" && a.includes("run"));
+  expect(create?.[create.indexOf("--cwd") + 1]).toBe(f.cwd);
+  expect(JSON.parse(readFileSync(f.laneFile, "utf8")).cwd).toBe(f.home);
   expect(JSON.parse(readFileSync(f.laneFile, "utf8"))).toMatchObject({
     session, pane: "t8", custom: { keep: true },
   });
@@ -156,14 +163,31 @@ test("explicit omp harness and session restore without a lane-name marker", asyn
   expect(f.calls.filter(a => a[0] === "hc" && a.includes("send"))).toHaveLength(1);
 });
 
-test("omp never overwrites an existing NUL backup", async () => {
+test("omp keeps old NUL backups and continues after a second reboot", async () => {
   const f = fixture(true);
   writeFileSync(f.ompFile, f.ompRows + "\0");
   writeFileSync(f.ompFile + ".nul-bak", "previous evidence");
-  expect(await f.run()).toBe(1);
-  expect(readFileSync(f.ompFile, "utf8")).toBe(f.ompRows + "\0");
+  expect(await f.run()).toBe(0);
+  expect(readFileSync(f.ompFile, "utf8")).toBe(f.ompRows);
   expect(readFileSync(f.ompFile + ".nul-bak", "utf8")).toBe("previous evidence");
-  expect(f.calls.filter(a => a[0] === "hc" && a.includes("run"))).toEqual([]);
+  const backups = readdirSync(join(f.home, ".omp/agent/sessions/work"))
+    .filter(name => name.startsWith("session.jsonl.nul-bak"));
+  expect(backups).toHaveLength(2);
+  const fresh = backups.find(name => name !== "session.jsonl.nul-bak")!;
+  expect(readFileSync(join(f.home, ".omp/agent/sessions/work", fresh), "utf8")).toBe(f.ompRows + "\0");
+  expect(f.calls.filter(a => a[0] === "hc" && a.includes("send"))).toHaveLength(1);
+});
+
+test("known omo harness ignores colliding omp records", async () => {
+  const f = fixture();
+  mkdirSync(join(f.home, ".omp/agent/sessions/work"), { recursive: true });
+  writeFileSync(f.ompFile, f.ompRows);
+  writeFileSync(f.laneFile, JSON.stringify({ ...f.lane, harness: "omo" }));
+  expect(await f.run()).toBe(0);
+  const sends = f.calls.filter(a => a[0] === "hc" && a.includes("send"));
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.at(-1)).toContain(`--session ${session}`);
+  expect(sends[0]?.at(-1)).not.toContain("--restore");
 });
 
 test("omp rejects invalid UTF-8 without repairing the transcript", async () => {

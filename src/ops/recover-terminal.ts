@@ -24,12 +24,13 @@ export async function replaceHcTerminal(
   record: RecoverLaneRecord,
   ctx: PrepareLaneContext,
   session: string,
+  cwd = record.cwd,
 ): Promise<string | null> {
   const before = readCurrent(record);
   if (!before || !isRecord(before.sessionRef)) return null;
   const workspace = typeof before.sessionRef.group === "string" ? before.sessionRef.group : "";
   const terminal = await terminalCreate(ctx.runner, {
-    runtime: "hc", workspace, cwd: record.cwd, label: record.key,
+    runtime: "hc", workspace, cwd, label: record.key,
   }, ctx.env);
 
   let retargeted = false;
