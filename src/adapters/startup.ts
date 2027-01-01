@@ -3,10 +3,10 @@ import { evaluateTrustDialog, stripAnsi } from "../screen.ts";
 import type { ReadyContext, ReadyResult } from "../types.ts";
 import type { SessionReader } from "./session-records.ts";
 
-/** Only pre-transcript failures need the screen; preserve the provider's actual sentence. */
+/** Only pre-transcript failures need the screen; preserve the provider's actual sentence. Harness banners rotate "Tip:" lines that name these same failures. */
 export function startupScreenError(raw: string): string | null {
   const lines = stripAnsi(raw).split(/\r?\n/);
-  return lines.find(line => /Setup step \d+ of \d+|exit setup|No models available|No model selected|Sign in with \/login|Sign in with ChatGPT|Please log in|codex login|Add an API key|No API key|Set [A-Z0-9_]+ to sign in|Daybreak support for model .+ could not be confirmed|(?:model|provider).*(?:not found|unknown|not supported|does not exist)|(?:unknown|invalid|unsupported) model|rate.limit|quota exceeded|usage limit/i.test(line))?.trim() ?? null;
+  return lines.find(line => !/^\s*Tip:/.test(line) && /Setup step \d+ of \d+|exit setup|No models available|No model selected|Sign in with \/login|Sign in with ChatGPT|Please log in|codex login|Add an API key|No API key|Set [A-Z0-9_]+ to sign in|Daybreak support for model .+ could not be confirmed|(?:model|provider).*(?:not found|unknown|not supported|does not exist)|(?:unknown|invalid|unsupported) model|rate.limit|quota exceeded|usage limit/i.test(line))?.trim() ?? null;
 }
 
 export async function waitForStartup(ctx: ReadyContext, read: SessionReader): Promise<ReadyResult> {
